@@ -46,7 +46,7 @@ void ApiClient::get(const QString &path, std::function<void(const QJsonObject &)
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     auto *reply = m_network->get(request);
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, handler, wasSuite] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, handler] {
         reply->deleteLater();
         const QByteArray body = reply->readAll();
 
