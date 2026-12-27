@@ -32,6 +32,8 @@ MODULE_TO_COMPONENT = {
     "motherboard": "motherboard",
     "firmware": "firmware",
     "system": "system",
+    "power": "power",
+    "pcie": "pcie",
 }
 
 # Human labels for metric keys so the UI never shows raw snake_case.
@@ -56,6 +58,13 @@ METRIC_LABELS = {
     "load_1": ("Load (1 min)", None),
     "cores_sampled": ("Cores sampled", None),
     "samples": ("Samples", None),
+    "package_watts": ("Package power", "W"),
+    "idle_spread_watts": ("Idle spread", "W"),
+    "battery_power_w": ("Battery draw", "W"),
+    "link_devices": ("PCIe links", None),
+    "width_downgraded": ("Downgraded links", None),
+    "aer_correctable_total": ("AER correctable", None),
+    "aer_fatal_total": ("AER fatal", None),
 }
 
 # Metric keys that are pure noise at zero and should not be shown as chips.
@@ -77,6 +86,8 @@ COMPONENT_LABELS = {
     "input": "Input Devices",
     "cooling": "Cooling",
     "pci": "PCI / PCIe",
+    "pcie": "PCIe Links",
+    "power": "Power",
 }
 
 STATUS_LABELS = {
@@ -223,7 +234,7 @@ class HealthEngine:
     def components(self) -> List[Dict[str, Any]]:
         order = [
             "cpu", "gpu", "memory", "storage", "battery", "motherboard", "firmware",
-            "network", "display", "cooling", "input", "audio",
+            "network", "display", "cooling", "input", "audio", "pcie", "power",
         ]
         return [self._component(name) for name in order]
 

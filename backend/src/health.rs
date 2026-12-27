@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const COMPONENTS: [(&str, &str); 12] = [
+const COMPONENTS: [(&str, &str); 14] = [
     ("cpu", "CPU"),
     ("gpu", "GPU"),
     ("memory", "Memory"),
@@ -20,6 +20,8 @@ const COMPONENTS: [(&str, &str); 12] = [
     ("cooling", "Cooling"),
     ("input", "Input Devices"),
     ("audio", "Audio"),
+    ("pcie", "PCIe Links"),
+    ("power", "Power"),
 ];
 
 const METRIC_LABELS: [(&str, &str, &str); 10] = [

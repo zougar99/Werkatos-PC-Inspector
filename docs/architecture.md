@@ -122,6 +122,30 @@ Each backend module is independently replaceable:
 `health` being pure is deliberate: the verdict can be unit-tested exhaustively,
 which is where the product's credibility lives.
 
+## 5b. Phase 2 engines
+
+Four engines were added on top of the Phase 1 detection/verdict core. All four
+read the kernel's read-only interfaces and none of them invents a value.
+
+| Engine | Source | Why it exists |
+|---|---|---|
+| `power.py` | `/sys/class/powercap`, `/sys/class/power_supply`, `cpufreq` | Package watts are the number users actually feel: a machine drawing 40 W at idle has a problem no temperature sensor will show. |
+| `pcie.py` | `/sys/bus/pci/devices` | A GPU linking at `x1` performs like a decade-old card while every "is it present?" check passes. |
+| `changes.py` | stored snapshots | "Did it behave like this yesterday?" is the question that solves most support cases, so the tool answers it structurally. |
+| `advice.py` | inventory + test evidence | Turns measurements into next steps without a model, a network call or a guess. |
+
+Two deliberate asymmetries:
+
+* **Power reports `null`, not zero, until two samples exist.** A rate has no
+  value at a single instant.
+* **PCIe flags width downgrades but only notes speed downshifts.** Dynamic link
+  speed management is a legitimate power feature; a narrowed link never is.
+
+The advice engine is rule-based on purpose (see ADR-0005). Reproducibility is a
+support property: two engineers looking at the same evidence must get the same
+recommendation, and every item can be traced back to a sysfs path or a stored
+test result.
+
 ## 6. Storage model
 
 SQLite, single file, WAL mode. Snapshots are append-only so hardware changes can

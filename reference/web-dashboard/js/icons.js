@@ -177,6 +177,8 @@
     cooling: "cooling",
     input: "input",
     pci: "pci",
+    pcie: "pci",
+    power: "zap",
   };
 
   const STATUS_ICONS = {

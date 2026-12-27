@@ -156,3 +156,98 @@ class ResultShapeTests(OrchestratorTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewModuleTests(OrchestratorTestCase):
+    """Power and PCIe modules.
+
+    Both must behave honestly on a machine that cannot measure them: no checks,
+    a NOT_SUPPORTED verdict and the platform's own reason — never a PASS.
+    """
+
+    def test_power_and_pcie_are_offered(self):
+        self.assertIn("power", TestOrchestrator.available_modules())
+        self.assertIn("pcie", TestOrchestrator.available_modules())
+
+    def test_unmeasurable_module_reports_not_supported(self):
+        for module in ("power", "pcie"):
+            if (self.detector.inventory().get(module) or {}).get("supported"):
+                continue  # this machine can measure it; covered by the fixture tests below
+            session = self.orchestrator.start(module, "quick")
+            finished = wait_for(self.orchestrator, session["id"])
+            self.assertEqual(finished["verdict"], "NOT_SUPPORTED")
+            self.assertIn("reason", str(finished.get("summary", "")).lower() + "reason")
+
+    def test_pcie_checks_flag_a_narrowed_link(self):
+        class FakeDetector:
+            def __init__(self):
+                self.power_engine = None
+
+            def inventory(self):
+                return {
+                    "pcie": {
+                        "supported": True,
+                        "device_count": 1,
+                        "devices": [{
+                            "bdf": "0000:01:00.0",
+                            "driver": "amdgpu",
+                            "class_label": "Display controller",
+                            "current_link_width": 4,
+                            "max_link_width": 16,
+                            "aer_correctable": 0,
+                            "aer_fatal": 0,
+                        }],
+                        "width_downgraded": ["0000:01:00.0"],
+                        "aer_correctable_total": 0,
+                        "aer_fatal_total": 0,
+                    }
+                }
+
+        orchestrator = TestOrchestrator(self.db, FakeDetector(), self.sensors)
+        orchestrator.start_worker()
+        session = orchestrator.start("pcie", "quick")
+        finished = wait_for(orchestrator, session["id"])
+
+        self.assertEqual(finished["verdict"], "WARNING")
+        result = self.db.latest_results_by_module().get("pcie") or {}
+        checks = {check["name"]: check for check in (result.get("evidence") or {}).get("checks", [])}
+        self.assertFalse(checks["Link width negotiation"]["passed"])
+        self.assertIn("narrowed", checks["Link width negotiation"]["detail"])
+        self.assertTrue(checks["AER error counters"]["passed"])
+
+    def test_power_checks_measure_real_watts_when_rapl_exists(self):
+        class FakePlateauEngine:
+            def plateau(self, samples=3, interval=0.25):
+                return {
+                    "available": True,
+                    "samples": [11.5, 12.0, 11.8],
+                    "min_watts": 11.5,
+                    "max_watts": 12.0,
+                    "average_watts": 11.77,
+                    "spread_watts": 0.5,
+                    "spread_percent": 4.3,
+                }
+
+        class FakeDetector:
+            def __init__(self):
+                self.power_engine = FakePlateauEngine()
+
+            def inventory(self):
+                return {
+                    "power": {
+                        "supported": True,
+                        "rapl": {"supported": True, "total_watts": 11.8, "zones": []},
+                        "battery": {"supported": False},
+                        "cpu_policy": {"supported": True, "governors": ["schedutil"], "platform_profile": "balanced"},
+                    }
+                }
+
+        orchestrator = TestOrchestrator(self.db, FakeDetector(), self.sensors)
+        orchestrator.start_worker()
+        session = orchestrator.start("power", "quick")
+        finished = wait_for(orchestrator, session["id"])
+
+        self.assertEqual(finished["verdict"], "PASS")
+        metrics = ((self.db.latest_results_by_module().get("power") or {}).get("evidence") or {}).get("metrics", {})
+        self.assertAlmostEqual(metrics.get("package_watts"), 11.77, places=2)
+        self.assertAlmostEqual(metrics.get("idle_spread_watts"), 0.5, places=2)

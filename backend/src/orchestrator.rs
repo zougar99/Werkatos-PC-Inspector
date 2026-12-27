@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const PROFILES: [&str; 3] = ["quick", "standard", "deep"];
-pub const MODULES: [&str; 13] = [
+pub const MODULES: [&str; 15] = [
     "system", "cpu", "gpu", "memory", "storage", "battery", "motherboard",
-    "firmware", "network", "display", "cooling", "input", "audio",
+    "firmware", "network", "display", "cooling", "input", "audio", "pcie", "power",
 ];
 pub const MAX_DURATION_SECONDS: i64 = 300;
 pub const THERMAL_WARNING_C: f64 = 90.0;
@@ -124,7 +124,17 @@ pub fn execute(
 ) {
     db.update_session(&session_id, Some("running"), None, None, None, None);
 
-    let inventory = hardware.inventory();
+    let mut inventory = hardware.inventory();
+    // Power and PCIe are engines rather than plain reads, so their snapshots are
+    // merged into the inventory the checks see.
+    if let Value::Object(ref mut map) = inventory {
+        if !map.contains_key("pcie") {
+            map.insert("pcie".to_string(), crate::pcie::PcieEngine::new().snapshot());
+        }
+        if !map.contains_key("power") {
+            map.insert("power".to_string(), crate::power::PowerEngine::new().snapshot());
+        }
+    }
     let component = inventory.get(&module).cloned().unwrap_or(Value::Null);
     if component.get("supported").and_then(Value::as_bool) != Some(true) {
         let reason = component
@@ -157,6 +167,8 @@ pub fn execute(
         "network" => network_checks(&inventory, &mut checks, &mut metrics),
         "cooling" => cooling_checks(&sensors, &mut checks, &mut metrics),
         "battery" => battery_checks(&inventory, &mut checks, &mut metrics),
+        "pcie" => pcie_checks(&component, &mut checks, &mut metrics),
+        "power" => power_checks(&component, &mut checks, &mut metrics),
         _ => identity_checks(&module, &component, &mut checks),
     }
 
@@ -583,6 +595,153 @@ fn battery_checks(inventory: &Value, checks: &mut Vec<Check>, metrics: &mut serd
             detail: "design capacity not reported — wear cannot be computed".to_string(),
             severity: "warning",
         }),
+    }
+}
+
+fn pcie_checks(component: &Value, checks: &mut Vec<Check>, metrics: &mut serde_json::Map<String, Value>) {
+    let devices = component
+        .get("devices")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let downgraded: Vec<String> = devices
+        .iter()
+        .filter(|device| device.get("width_downgraded").and_then(Value::as_bool) == Some(true))
+        .filter_map(|device| device.get("bdf").and_then(Value::as_str).map(|bdf| bdf.to_string()))
+        .collect();
+
+    metrics.insert("link_devices".to_string(), json!(devices.len()));
+    metrics.insert("width_downgraded".to_string(), json!(downgraded.len()));
+    metrics.insert(
+        "aer_correctable_total".to_string(),
+        component.get("aer_correctable_total").cloned().unwrap_or(Value::Null),
+    );
+    metrics.insert(
+        "aer_fatal_total".to_string(),
+        component.get("aer_fatal_total").cloned().unwrap_or(Value::Null),
+    );
+
+    checks.push(if downgraded.is_empty() {
+        Check {
+            name: "Link width negotiation",
+            passed: true,
+            detail: format!("all {} links negotiated their maximum width", devices.len()),
+            severity: "warning",
+        }
+    } else {
+        Check {
+            name: "Link width negotiation",
+            passed: false,
+            detail: format!("narrowed link(s): {}", downgraded.join(", ")),
+            severity: "warning",
+        }
+    });
+
+    let fatal = component.get("aer_fatal_total").and_then(Value::as_i64).unwrap_or(0);
+    let correctable = component.get("aer_correctable_total").and_then(Value::as_i64).unwrap_or(0);
+    let has_aer = devices
+        .iter()
+        .any(|device| device.get("aer_correctable").map(|value| !value.is_null()).unwrap_or(false));
+
+    checks.push(if !has_aer {
+        Check {
+            name: "AER error counters",
+            passed: false,
+            detail: "this kernel exposes no AER counters for these devices".to_string(),
+            severity: "warning",
+        }
+    } else if fatal > 0 {
+        Check {
+            name: "AER error counters",
+            passed: false,
+            detail: format!("{} fatal AER error(s) recorded", fatal),
+            severity: "critical",
+        }
+    } else if correctable > 100 {
+        Check {
+            name: "AER error counters",
+            passed: false,
+            detail: format!("{} correctable AER errors — a marginal link would explain this", correctable),
+            severity: "warning",
+        }
+    } else {
+        Check {
+            name: "AER error counters",
+            passed: true,
+            detail: format!("{} correctable, 0 fatal AER errors", correctable),
+            severity: "warning",
+        }
+    });
+}
+
+fn power_checks(component: &Value, checks: &mut Vec<Check>, metrics: &mut serde_json::Map<String, Value>) {
+    let rapl_supported = component
+        .get("rapl")
+        .and_then(|rapl| rapl.get("supported"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if rapl_supported {
+        let engine = crate::power::PowerEngine::new();
+        let plateau = engine.plateau(3, 250);
+        let available = plateau.get("available").and_then(Value::as_bool).unwrap_or(false);
+
+        if available {
+            metrics.insert(
+                "package_watts".to_string(),
+                plateau.get("average_watts").cloned().unwrap_or(Value::Null),
+            );
+            metrics.insert(
+                "idle_spread_watts".to_string(),
+                plateau.get("spread_watts").cloned().unwrap_or(Value::Null),
+            );
+        }
+
+        checks.push(match (available, plateau.get("reason")) {
+            (true, _) => Check {
+                name: "Package power sample",
+                passed: true,
+                detail: format!(
+                    "package draw averaged {:.1} W over {} samples",
+                    plateau.get("average_watts").and_then(Value::as_f64).unwrap_or(0.0),
+                    plateau.get("samples").and_then(Value::as_array).map(|s| s.len()).unwrap_or(0)
+                ),
+                severity: "warning",
+            },
+            (false, reason) => Check {
+                name: "Package power sample",
+                passed: false,
+                detail: reason
+                    .and_then(Value::as_str)
+                    .unwrap_or("no usable energy delta")
+                    .to_string(),
+                severity: "warning",
+            },
+        });
+
+        let spread = plateau.get("spread_watts").and_then(Value::as_f64).unwrap_or(0.0);
+        checks.push(Check {
+            name: "Idle stability",
+            passed: available && spread <= 15.0,
+            detail: format!("idle spread {:.1} W across the samples", spread),
+            severity: "warning",
+        });
+    }
+
+    let governor = component
+        .get("cpu_policy")
+        .and_then(|policy| policy.get("governor"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    if !governor.is_empty() {
+        checks.push(Check {
+            name: "CPU power policy",
+            passed: true,
+            detail: format!("governor: {}", governor),
+            severity: "warning",
+        });
     }
 }
 

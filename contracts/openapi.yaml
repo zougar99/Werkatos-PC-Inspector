@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Werkatos PC Inspector — Local API
-  version: 0.1.0-phase1
+  version: 0.2.0-phase2
   description: |
     The local-only contract between the Werkatos frontend (Qt 6 / QML) and the
     backend core (Rust / Axum; `reference/` is the executable Python mirror used
@@ -192,6 +192,81 @@ paths:
                   online_check: { $ref: "#/components/schemas/Capability" }
                   offline_usb: { $ref: "#/components/schemas/Capability" }
                   signature_verification: { $ref: "#/components/schemas/Capability" }
+
+  /system/power:
+    get:
+      tags: [system]
+      summary: Power telemetry (RAPL watts, battery draw, CPU power policy)
+      description: |
+        Watts are a rate, so they exist only once two energy-counter samples are
+        separated in time. The first read after start-up returns `null` rather
+        than a comforting zero, and a platform without RAPL reports
+        `supported: false` with the reason.
+      responses:
+        "200":
+          description: Current power view
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PowerSnapshot" }
+
+  /system/power/measure:
+    post:
+      tags: [system]
+      summary: Take a fresh multi-sample power measurement
+      description: |
+        Costs roughly 0.75 s: it takes three samples 0.25 s apart and reports the
+        spread. Nothing is persisted; the caller decides what to keep.
+      responses:
+        "200":
+          description: Measured plateau
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PowerPlateau" }
+
+  /system/pcie:
+    get:
+      tags: [hardware]
+      summary: PCIe link health (negotiated width and generation)
+      description: |
+        A width downgrade means the slot, the riser or the card cannot provide
+        more lanes, so it is a fault signal. A speed downshift is frequently a
+        legitimate idle power state and is reported as information only.
+      responses:
+        "200":
+          description: Link inventory
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PcieSnapshot" }
+
+  /system/changes:
+    get:
+      tags: [system]
+      summary: Structural differences between stored hardware snapshots
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 25, maximum: 200 }
+      responses:
+        "200":
+          description: Timeline of comparisons, newest first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeTimeline" }
+
+  /advice:
+    get:
+      tags: [diagnostics]
+      summary: Deterministic recommendations derived from measured evidence
+      description: |
+        Rule-based, offline and reproducible: the same evidence always produces
+        the same list. Every item names its evidence and declares
+        `automatically_applied: false` — nothing is ever executed for the user.
+      responses:
+        "200":
+          description: Ranked advice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdviceReport" }
 
   /hardware:
     get:
@@ -724,6 +799,177 @@ components:
         label: { type: string, nullable: true }
         value: { type: number, nullable: true }
         unit: { type: string, nullable: true }
+    PowerSnapshot:
+      type: object
+      required: [detected, supported]
+      properties:
+        detected: { type: boolean }
+        supported: { type: boolean }
+        reason: { type: string, nullable: true }
+        package_watts: { type: number, nullable: true, description: "null until two samples exist" }
+        measured_at: { type: string, format: date-time }
+        rapl:
+          type: object
+          properties:
+            supported: { type: boolean }
+            total_watts: { type: number, nullable: true }
+            zones:
+              type: array
+              items:
+                type: object
+                properties:
+                  zone: { type: string }
+                  path: { type: string }
+                  watts: { type: number, nullable: true }
+        battery:
+          type: object
+          properties:
+            supported: { type: boolean }
+            power_w: { type: number, nullable: true }
+            status: { type: string, nullable: true }
+        cpu_policy:
+          type: object
+          properties:
+            supported: { type: boolean }
+            governor: { type: string, nullable: true }
+            governors: { type: array, items: { type: string } }
+            epp: { type: string, nullable: true }
+            platform_profile: { type: string, nullable: true }
+        source: { type: string }
+
+    PowerPlateau:
+      type: object
+      properties:
+        available: { type: boolean }
+        reason: { type: string, nullable: true }
+        samples: { type: array, items: { type: number }, description: "measured watts, in order" }
+        min_watts: { type: number, nullable: true }
+        max_watts: { type: number, nullable: true }
+        average_watts: { type: number, nullable: true }
+        spread_watts: { type: number, nullable: true }
+        spread_percent: { type: number, nullable: true }
+        measured_at: { type: string, format: date-time }
+        source: { type: string }
+
+    PcieLink:
+      type: object
+      properties:
+        bdf: { type: string, example: "0000:01:00.0" }
+        class_label: { type: string }
+        driver: { type: string, nullable: true }
+        current_link_speed: { type: string, nullable: true }
+        max_link_speed: { type: string, nullable: true }
+        current_link_width: { type: integer, nullable: true }
+        max_link_width: { type: integer, nullable: true }
+        width_downgraded: { type: boolean }
+        speed_downgraded: { type: boolean }
+        aer_correctable: { type: integer, nullable: true }
+        aer_fatal: { type: integer, nullable: true }
+
+    PcieSnapshot:
+      type: object
+      required: [detected, supported]
+      properties:
+        detected: { type: boolean }
+        supported: { type: boolean }
+        reason: { type: string, nullable: true }
+        device_count: { type: integer }
+        devices:
+          type: array
+          items: { $ref: "#/components/schemas/PcieLink" }
+        link_table:
+          type: array
+          items:
+            type: object
+            properties:
+              bdf: { type: string }
+              class_label: { type: string }
+              driver: { type: string, nullable: true }
+              link: { type: string, example: "8.0 GT/s PCIe x8" }
+              maximum: { type: string, example: "16.0 GT/s PCIe x16" }
+              width_downgraded: { type: boolean }
+              aer_correctable: { type: integer, nullable: true }
+        width_downgraded: { type: array, items: { type: string } }
+        speed_downshifted: { type: array, items: { type: string } }
+        aer_correctable_total: { type: integer }
+        aer_fatal_total: { type: integer }
+        note: { type: string }
+        source: { type: string }
+
+    ChangeEntry:
+      type: object
+      properties:
+        path: { type: string, example: "storage.devices[name=nvme0n1].serial" }
+        kind: { type: string, enum: [added, removed, changed] }
+        severity: { type: string, enum: [high, medium, info] }
+        previous: { nullable: true }
+        current: { nullable: true }
+
+    ChangeTimeline:
+      type: object
+      properties:
+        available: { type: boolean }
+        reason: { type: string, nullable: true }
+        timeline:
+          type: array
+          items:
+            type: object
+            properties:
+              from: { type: object }
+              to: { type: object }
+              total: { type: integer }
+              by_severity:
+                type: object
+                properties:
+                  high: { type: integer }
+                  medium: { type: integer }
+                  info: { type: integer }
+              headline: { type: string }
+              entries:
+                type: array
+                items: { $ref: "#/components/schemas/ChangeEntry" }
+
+    AdviceItem:
+      type: object
+      properties:
+        id: { type: string, example: "pcie.width.0000:01:00.0" }
+        severity: { type: string, enum: [critical, warning, info] }
+        title: { type: string }
+        rationale: { type: string }
+        actions:
+          type: array
+          items: { type: string }
+        evidence:
+          type: object
+          properties:
+            component: { type: string }
+            metric: { type: string }
+            value: {}
+            source: { type: string, nullable: true }
+        confidence: { type: string, enum: [measured, inferred] }
+        automatically_applied: { type: boolean, enum: [false], description: "Always false: advice is never executed." }
+
+    AdviceReport:
+      type: object
+      properties:
+        headline: { type: string }
+        total: { type: integer }
+        counts:
+          type: object
+          properties:
+            critical: { type: integer }
+            warning: { type: integer }
+            info: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AdviceItem" }
+        policy:
+          type: object
+          properties:
+            mode: { type: string, enum: [deterministic-rules] }
+            network_required: { type: boolean, enum: [false] }
+            thresholds: { type: object, additionalProperties: { type: number } }
+
     SensorSnapshot:
       type: object
       properties:

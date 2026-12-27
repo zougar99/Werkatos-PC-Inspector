@@ -41,6 +41,9 @@ MAX_DEEP_SECONDS = 300
 THERMAL_WARNING_C = 90.0
 THERMAL_ABORT_C = 95.0
 MIN_BATTERY_FOR_STRESS = 15
+# Package power that moves more than this between idle samples usually means a
+# power or thermal limit is oscillating rather than a genuine workload change.
+POWER_IDLE_SPREAD_WARNING_W = 15.0
 
 CheckResult = Tuple[str, bool, str, str]  # (name, passed, detail, severity)
 
@@ -62,6 +65,8 @@ class TestOrchestrator:
         "_input_metrics",
         "_audio_metrics",
         "_system_metrics",
+        "_power_metrics",
+        "_pcie_metrics",
     )
 
     def __init__(
@@ -136,7 +141,7 @@ class TestOrchestrator:
     def available_modules() -> List[str]:
         return [
             "system", "cpu", "gpu", "memory", "storage", "battery", "motherboard",
-            "firmware", "network", "display", "cooling", "input", "audio",
+            "firmware", "network", "display", "cooling", "input", "audio", "power", "pcie",
         ]
 
     def modules_catalogue(self) -> List[Dict[str, Any]]:
@@ -426,6 +431,8 @@ class TestOrchestrator:
             "motherboard": self._identity_checks,
             "firmware": self._identity_checks,
             "system": self._system_checks,
+            "power": self._power_checks,
+            "pcie": self._pcie_checks,
         }
         return builders.get(module, self._identity_checks)(module, profile, inventory, options)
 
@@ -801,6 +808,125 @@ class TestOrchestrator:
             return (count > 0, "%d ALSA card(s)" % count, "error")
 
         return [{"name": "ALSA cards", "run": cards, "metrics": {}}]
+
+    def _power_checks(self, module: str, profile: str, inventory: Dict[str, Any], options: Dict[str, Any]):
+        """Measured power checks.
+
+        A platform that exposes no energy counter gets *no* checks at all, which
+        the orchestrator reports as NOT_SUPPORTED. Inventing a check that cannot
+        fail would quietly turn "unmeasurable" into "healthy".
+        """
+        power = inventory.get("power") or {}
+        rapl = power.get("rapl") or {}
+        policy = power.get("cpu_policy") or {}
+        checks: List[Dict[str, Any]] = []
+        # One sampling pass serves both power checks; the generic metric buckets
+        # are cleared after every check, so the plateau travels in a closure.
+        measured: Dict[str, Any] = {}
+
+        if rapl.get("supported"):
+            def package_power() -> CheckResult:
+                plateau = self.detector.power_engine.plateau(samples=3, interval=0.25)
+                measured["plateau"] = plateau
+                if not plateau.get("available"):
+                    return (False, plateau.get("reason") or "no usable energy delta", "warning")
+                self._power_metrics = {
+                    "package_watts": plateau["average_watts"],
+                    "idle_spread_watts": plateau["spread_watts"],
+                }
+                return (
+                    True,
+                    "package draw averaged %.1f W over %d samples (%s)"
+                    % (plateau["average_watts"], len(plateau["samples"]), ", ".join(
+                        "%.1f" % value for value in plateau["samples"])),
+                    "warning",
+                )
+
+            def idle_stability() -> CheckResult:
+                plateau = measured.get("plateau") or {}
+                if not plateau.get("available"):
+                    return (False, "package power was not sampled", "warning")
+                spread = plateau.get("spread_watts") or 0.0
+                # A wide swing at rest means a power or thermal limit is hunting
+                return (
+                    spread <= POWER_IDLE_SPREAD_WARNING_W,
+                    "idle spread %.1f W across %d samples"
+                    % (spread, len(plateau.get("samples") or [])),
+                    "warning",
+                )
+
+            checks.append({"name": "Package power sample", "run": package_power, "metrics": {}})
+            checks.append({"name": "Idle stability", "run": idle_stability, "metrics": {}})
+
+        battery = inventory.get("battery") or {}
+        if battery.get("supported"):
+            def battery_draw() -> CheckResult:
+                power_now = battery.get("power_now_uw")
+                if power_now is None:
+                    return (False, "the battery exposes no power_now", "warning")
+                self._power_metrics = dict(self._power_metrics or {})
+                self._power_metrics["battery_power_w"] = round(power_now / 1_000_000.0, 2)
+                return (True, "battery draw %.1f W (%s)" % (
+                    power_now / 1_000_000.0, battery.get("status") or "unknown"), "warning")
+
+            checks.append({"name": "Battery power draw", "run": battery_draw, "metrics": {}})
+
+        if policy.get("supported"):
+            def policy_check() -> CheckResult:
+                governors = policy.get("governors") or []
+                return (
+                    bool(governors) or bool(policy.get("platform_profile")),
+                    "governor(s): %s; ACPI platform profile: %s"
+                    % (", ".join(governors) or "none", policy.get("platform_profile") or "not exposed"),
+                    "warning",
+                )
+
+            checks.append({"name": "CPU power policy", "run": policy_check, "metrics": {}})
+
+        return checks
+
+    def _pcie_checks(self, module: str, profile: str, inventory: Dict[str, Any], options: Dict[str, Any]):
+        pcie = inventory.get("pcie") or {}
+        if not pcie.get("supported"):
+            return []
+
+        devices = pcie.get("devices") or []
+
+        def link_width() -> CheckResult:
+            downgraded = pcie.get("width_downgraded") or []
+            self._pcie_metrics = {
+                "link_devices": pcie.get("device_count"),
+                "width_downgraded": len(downgraded),
+                "aer_correctable_total": pcie.get("aer_correctable_total"),
+                "aer_fatal_total": pcie.get("aer_fatal_total"),
+            }
+            if not downgraded:
+                return (True, "all %d links negotiated their maximum width" % len(devices), "warning")
+            return (False, "narrowed link(s): %s" % ", ".join(downgraded), "warning")
+
+        def aer_counters() -> CheckResult:
+            fatal = pcie.get("aer_fatal_total") or 0
+            correctable = pcie.get("aer_correctable_total") or 0
+            if devices and all(d.get("aer_correctable") is None for d in devices):
+                return (False, "this kernel exposes no AER counters for these devices", "warning")
+            if fatal:
+                return (False, "%d fatal AER error(s) recorded" % fatal, "critical")
+            if correctable > 100:
+                return (False, "%d correctable AER errors — a marginal link would explain this" % correctable, "warning")
+            return (True, "%d correctable, 0 fatal AER errors" % correctable, "warning")
+
+        def drivers() -> CheckResult:
+            unbound = [d["bdf"] for d in devices if not d.get("driver") and d.get("class_label") not in (
+                "PCI bridge", "Host bridge")]
+            if not unbound:
+                return (True, "every endpoint has a driver bound", "warning")
+            return (False, "no driver bound: %s" % ", ".join(unbound), "warning")
+
+        return [
+            {"name": "Link width negotiation", "run": link_width, "metrics": {}},
+            {"name": "AER error counters", "run": aer_counters, "metrics": {}},
+            {"name": "Driver binding", "run": drivers, "metrics": {}},
+        ]
 
     def _identity_checks(self, module: str, profile: str, inventory: Dict[str, Any], options: Dict[str, Any]):
         data = inventory.get(module) or {}

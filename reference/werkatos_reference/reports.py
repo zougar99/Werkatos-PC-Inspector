@@ -264,3 +264,149 @@ def _build_pdf_bytes(lines: List[str]) -> bytes:
         )
     )
     return bytes(out)
+
+
+def render_html(report: Dict[str, Any], advice_report: Optional[Dict[str, Any]] = None) -> str:
+    """A self-contained HTML report.
+
+    No external stylesheet, font or script: the file must open correctly on a
+    machine with no network, which is the whole point of an offline tool. It is
+    also the artefact a user attaches to a service ticket.
+    """
+    session = report.get("session") or {}
+    evidence = report.get("evidence") or {}
+    checks = evidence.get("checks") or []
+    metrics = evidence.get("metrics") or {}
+    verdict = (report.get("verdict") or "NOT_TESTED").upper()
+
+    verdict_colour = {
+        "PASS": "#1f9d63",
+        "WARNING": "#c98b0a",
+        "FAIL": "#c0392b",
+        "NOT_SUPPORTED": "#5a6478",
+        "NOT_TESTED": "#5a6478",
+    }.get(verdict, "#5a6478")
+
+    def esc(value: Any) -> str:
+        return (
+            str("" if value is None else value)
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;")
+        )
+
+    rows = []
+    for check in checks:
+        state = "PASS" if check.get("passed") else "FAIL"
+        colour = "#1f9d63" if check.get("passed") else "#c0392b"
+        rows.append(
+            "<tr><td><span class='pill' style='color:%s;border-color:%s'>%s</span></td>"
+            "<td>%s</td><td>%s</td></tr>"
+            % (colour, colour, state, esc(check.get("name")), esc(check.get("detail")))
+        )
+
+    metric_rows = "".join(
+        "<tr><td>%s</td><td>%s</td></tr>" % (esc(key.replace("_", " ").title()), esc(value))
+        for key, value in sorted(metrics.items())
+    )
+
+    advice_html = ""
+    if advice_report and advice_report.get("items"):
+        entries = "".join(
+            "<li class='advice %s'><strong>%s</strong><p>%s</p>"
+            "<p class='muted'>Evidence: %s · confidence: %s</p></li>"
+            % (
+                esc(item.get("severity")),
+                esc(item.get("title")),
+                esc(item.get("rationale")),
+                esc(", ".join("%s=%s" % (k, v) for k, v in (item.get("evidence") or {}).items()
+                              if k in ("component", "metric", "value", "source"))),
+                esc(item.get("confidence")),
+            )
+            for item in advice_report["items"]
+            if item.get("severity") in ("critical", "warning")
+        )
+        if entries:
+            advice_html = "<section><h2>Recommendations</h2><ul class='advice-list'>%s</ul></section>" % entries
+
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Werkatos report %s</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 40px; background: #f5f7fb; color: #131a29;
+         font: 15px/1.55 "Inter", "Segoe UI", system-ui, sans-serif; }
+  .sheet { max-width: 860px; margin: 0 auto; background: #fff; border-radius: 16px;
+           padding: 40px; box-shadow: 0 18px 50px rgba(15, 23, 42, .12); }
+  h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -.02em; }
+  h2 { margin: 32px 0 12px; font-size: 16px; text-transform: uppercase;
+       letter-spacing: .08em; color: #5a6478; }
+  .sub { color: #5a6478; margin: 0 0 24px; }
+  .verdict { display: inline-block; padding: 8px 16px; border-radius: 999px;
+             font-weight: 600; letter-spacing: .04em; color: #fff; }
+  dl { display: grid; grid-template-columns: 180px 1fr; gap: 8px 16px; margin: 0; }
+  dt { color: #5a6478; }
+  dd { margin: 0; font-variant-numeric: tabular-nums; }
+  table { width: 100%%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e6eaf2; vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #5a6478; }
+  .pill { display: inline-block; padding: 2px 10px; border: 1px solid; border-radius: 999px;
+          font-size: 12px; font-weight: 600; }
+  .advice-list { list-style: none; margin: 0; padding: 0; }
+  .advice { border-left: 3px solid #c98b0a; background: #fbfcfe; padding: 12px 16px; margin-bottom: 10px;
+            border-radius: 0 10px 10px 0; }
+  .advice.critical { border-left-color: #c0392b; }
+  .advice p { margin: 6px 0 0; }
+  .muted { color: #5a6478; font-size: 13px; }
+  footer { margin-top: 32px; color: #5a6478; font-size: 13px; }
+</style>
+</head>
+<body>
+  <main class="sheet">
+    <h1>Werkatos PC Inspector</h1>
+    <p class="sub">Session report · %s</p>
+    <p><span class="verdict" style="background:%s">%s</span></p>
+    <h2>Session</h2>
+    <dl>
+      <dt>Session</dt><dd>%s</dd>
+      <dt>Module</dt><dd>%s</dd>
+      <dt>Profile</dt><dd>%s</dd>
+      <dt>Checks passed</dt><dd>%s / %s</dd>
+      <dt>Generated</dt><dd>%s</dd>
+      <dt>Fingerprint</dt><dd><code>%s</code></dd>
+    </dl>
+    %s
+    <h2>Checks</h2>
+    <table><thead><tr><th>Result</th><th>Check</th><th>Detail</th></tr></thead>
+    <tbody>%s</tbody></table>
+    <h2>Measurements</h2>
+    <table><tbody>%s</tbody></table>
+    <footer>
+      Generated locally by Werkatos PC Inspector · no network access was used.<br>
+      Verdicts are evidence-based: a component is only reported OK when a real test passed.
+      Detection alone is never treated as health.
+    </footer>
+  </main>
+</body>
+</html>
+""" % (
+        esc(session.get("id", "")[:8]),
+        esc(report.get("generated_at") or ""),
+        verdict_colour,
+        esc(verdict),
+        esc(session.get("id")),
+        esc(session.get("module")),
+        esc(session.get("profile")),
+        esc(report.get("checks_passed")),
+        esc(report.get("checks_total")),
+        esc(report.get("generated_at")),
+        esc(report.get("fingerprint")),
+        advice_html,
+        "".join(rows) or "<tr><td colspan='3'>No checks were recorded.</td></tr>",
+        metric_rows or "<tr><td colspan='2'>No measurements were recorded.</td></tr>",
+    )

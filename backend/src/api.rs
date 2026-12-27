@@ -1,9 +1,13 @@
 //! HTTP surface — Axum routes implementing `contracts/openapi.yaml`.
 
+use crate::advice;
+use crate::changes;
 use crate::db::{utc_now, Database};
 use crate::hardware::HardwareDetector;
 use crate::health;
 use crate::orchestrator::{self, SafetyPolicy};
+use crate::pcie::PcieEngine;
+use crate::power::PowerEngine;
 use crate::sensors::SensorEngine;
 use axum::{
     extract::{Path, State},
@@ -26,6 +30,8 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub hardware: Arc<HardwareDetector>,
     pub sensors: Arc<SensorEngine>,
+    pub power: Arc<PowerEngine>,
+    pub pcie: Arc<PcieEngine>,
     pub started_at: String,
     pub running: Mutex<HashSet<String>>,
 }
@@ -57,6 +63,11 @@ pub fn router(state: Shared) -> Router {
         .route("/cpu", get(component_cpu))
         .route("/gpu", get(component_gpu))
         .route("/pci", get(component_pci))
+        .route("/system/power", get(power_state))
+        .route("/system/power/measure", post(power_measure))
+        .route("/system/pcie", get(pcie_state))
+        .route("/system/changes", get(change_timeline))
+        .route("/advice", get(advice_report))
         .route("/diagnostics/modules", get(modules))
         .route("/tests", get(list_tests).post(start_test))
         .route("/tests/:id", get(get_test))
@@ -64,6 +75,7 @@ pub fn router(state: Shared) -> Router {
         .route("/reports", get(list_reports))
         .route("/reports/:id", get(get_report))
         .route("/reports/:id/pdf", get(report_pdf))
+        .route("/reports/:id/html", get(report_html))
         .route("/packages", get(packages))
         .route("/events", get(events))
         .with_state(state)
@@ -85,9 +97,13 @@ async fn health_handler(State(state): State<Shared>) -> Json<Value> {
 }
 
 async fn overview(State(state): State<Shared>) -> Json<Value> {
-    let inventory = state.hardware.inventory();
+    let inventory = enriched_inventory(&state);
     let live = state.sensors.snapshot();
     let verdict = health::verdict(&inventory, &state.db.latest_results_by_module());
+    let change_summary = changes::since(&state.db.latest_snapshots(6));
+    let latest_change = change_summary.get("latest").cloned().unwrap_or(json!({}));
+    let power = inventory.get("power").cloned().unwrap_or(Value::Null);
+    let pcie = inventory.get("pcie").cloned().unwrap_or(Value::Null);
 
     let cpu = inventory.get("cpu").cloned().unwrap_or(Value::Null);
     let memory = inventory.get("memory").cloned().unwrap_or(Value::Null);
@@ -97,6 +113,20 @@ async fn overview(State(state): State<Shared>) -> Json<Value> {
 
     Json(json!({
         "system": inventory.get("system"),
+        "power": {
+            "detected": power.get("supported"),
+            "supported": power.get("supported"),
+            "package_watts": power.get("package_watts"),
+            "battery": power.get("battery"),
+            "cpu_policy": power.get("cpu_policy"),
+            "reason": power.get("reason"),
+        },
+        "pcie": pcie,
+        "changes": {
+            "available": change_summary.get("available"),
+            "headline": latest_change.get("headline"),
+            "total": latest_change.get("total"),
+        },
         "cpu": {
             "detected": cpu.get("supported"),
             "model": cpu.get("model"),
@@ -177,12 +207,12 @@ async fn update_state() -> Json<Value> {
 }
 
 async fn verdict_handler(State(state): State<Shared>) -> Json<Value> {
-    let inventory = state.hardware.inventory();
+    let inventory = enriched_inventory(&state);
     Json(health::verdict(&inventory, &state.db.latest_results_by_module()))
 }
 
 async fn hardware_handler(State(state): State<Shared>) -> Json<Value> {
-    let inventory = state.hardware.inventory();
+    let inventory = enriched_inventory(&state);
     let coverage = state.hardware.coverage(&inventory);
     Json(json!({
         "inventory": inventory,
@@ -348,6 +378,86 @@ fn build_report(state: &Shared, id: &str) -> Option<Value> {
             .and_then(|result| result.get("fingerprint").cloned())
             .unwrap_or(Value::Null),
     }))
+}
+
+
+/// Inventory enriched with the engine-backed components, so the verdict engine
+/// sees the same shape the reference implementation produces.
+fn enriched_inventory(state: &Shared) -> Value {
+    let mut inventory = state.hardware.inventory();
+    if let Value::Object(ref mut map) = inventory {
+        map.insert("pcie".to_string(), state.pcie.snapshot());
+        map.insert("power".to_string(), state.power.snapshot());
+    }
+    inventory
+}
+
+async fn power_state(State(state): State<Shared>) -> Json<Value> {
+    let mut snapshot = state.power.snapshot();
+    if let Value::Object(ref mut map) = snapshot {
+        map.insert("measured_at".to_string(), json!(utc_now()));
+    }
+    Json(snapshot)
+}
+
+async fn power_measure(State(state): State<Shared>) -> Json<Value> {
+    let mut plateau = state.power.plateau(3, 250);
+    if let Value::Object(ref mut map) = plateau {
+        map.insert("measured_at".to_string(), json!(utc_now()));
+        map.insert(
+            "source".to_string(),
+            json!("/sys/class/powercap/*/energy_uj (three samples)"),
+        );
+    }
+    Json(plateau)
+}
+
+async fn pcie_state(State(state): State<Shared>) -> Json<Value> {
+    let mut snapshot = state.pcie.snapshot();
+    let table = if snapshot.get("supported").and_then(Value::as_bool) == Some(true) {
+        Value::Array(state.pcie.link_table())
+    } else {
+        Value::Array(Vec::new())
+    };
+    if let Value::Object(ref mut map) = snapshot {
+        map.insert("link_table".to_string(), table);
+    }
+    Json(snapshot)
+}
+
+async fn change_timeline(State(state): State<Shared>) -> Json<Value> {
+    Json(changes::since(&state.db.latest_snapshots(6)))
+}
+
+async fn advice_report(State(state): State<Shared>) -> Json<Value> {
+    let inventory = enriched_inventory(&state);
+    let verdict = health::verdict(&inventory, &state.db.latest_results_by_module());
+    let change_summary = changes::since(&state.db.latest_snapshots(6));
+    let latest = change_summary.get("latest").cloned().unwrap_or(json!({}));
+    Json(advice::report(
+        &inventory,
+        &verdict,
+        &latest,
+        &state.db.recent_results(50),
+    ))
+}
+
+async fn report_html(State(state): State<Shared>, Path(id): Path<String>) -> Response {
+    match build_report(&state, &id) {
+        Some(report) => {
+            let body = crate::html::render_session_report(&report);
+            (
+                StatusCode::OK,
+                [
+                    ("Content-Type", "text/html; charset=utf-8"),
+                    ("Cache-Control", "no-store"),
+                ],
+                body,
+            )
+                .into_response()
+        }
+        None => error(StatusCode::NOT_FOUND, "NOT_FOUND", "Unknown test session"),
+    }
 }
 
 async fn get_report(State(state): State<Shared>, Path(id): Path<String>) -> Response {

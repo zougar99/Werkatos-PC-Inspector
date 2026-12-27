@@ -109,6 +109,52 @@ void ApiClient::refresh()
         m_overview = payload.toVariantMap();
         emit overviewChanged();
         refreshVerdict();
+        refreshAdvice();
+        refreshTopology();
+    });
+}
+
+
+void ApiClient::refreshAdvice()
+{
+    get(QStringLiteral("/advice"), [this](const QJsonObject &payload) {
+        const QVariantMap advice = payload.toVariantMap();
+        if (advice != m_advice) {
+            m_advice = advice;
+            emit adviceChanged();
+        }
+    });
+}
+
+void ApiClient::refreshTopology()
+{
+    get(QStringLiteral("/system/power"), [this](const QJsonObject &payload) {
+        const QVariantMap power = payload.toVariantMap();
+        if (power != m_power) {
+            m_power = power;
+            emit powerChanged();
+        }
+    });
+
+    get(QStringLiteral("/system/pcie"), [this](const QJsonObject &payload) {
+        const QVariantMap pcie = payload.toVariantMap();
+        if (pcie != m_pcie) {
+            m_pcie = pcie;
+            emit pcieChanged();
+        }
+    });
+}
+
+void ApiClient::measurePower()
+{
+    // An explicit measurement costs a few hundred milliseconds, so it is never
+    // part of the polling loop.
+    post(QStringLiteral("/system/power/measure"), QJsonObject(), [this](const QJsonObject &payload) {
+        QVariantMap power = m_power;
+        const QVariantMap plateau = payload.toVariantMap();
+        power.insert(QStringLiteral("last_measurement"), plateau);
+        m_power = power;
+        emit powerChanged();
     });
 }
 

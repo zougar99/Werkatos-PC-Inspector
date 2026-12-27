@@ -24,6 +24,8 @@ def inventory(**overrides):
         "cooling": {"supported": False, "reason": "no hwmon"},
         "input": {"supported": False, "reason": "none"},
         "audio": {"supported": False, "reason": "none"},
+        "pcie": {"supported": True, "devices": [], "width_downgraded": [], "speed_downshifted": []},
+        "power": {"supported": True, "rapl": {"supported": True}, "cpu_policy": {"supported": True}},
     }
     base.update(overrides)
     return base
@@ -52,11 +54,8 @@ class VerdictStateTests(unittest.TestCase):
 
     def test_all_testable_passing_gives_no_problems(self):
         results = {}
-        results.update(result("cpu", "PASS"))
-        results.update(result("memory", "PASS"))
-        results.update(result("storage", "PASS"))
-        results.update(result("network", "PASS"))
-        results.update(result("firmware", "PASS"))
+        for module in ("cpu", "memory", "storage", "network", "firmware", "pcie", "power"):
+            results.update(result(module, "PASS"))
         verdict = HealthEngine(inventory(), results).verdict()
         self.assertEqual(verdict["state"], "no_problems_detected")
         self.assertEqual(verdict["coverage_percent"], 100.0)
@@ -88,11 +87,19 @@ class VerdictStateTests(unittest.TestCase):
 
     def test_unsupported_components_do_not_count_against_coverage(self):
         results = {}
-        for module in ("cpu", "memory", "storage", "network", "firmware"):
+        for module in ("cpu", "memory", "storage", "network", "firmware", "pcie", "power"):
             results.update(result(module, "PASS"))
         verdict = HealthEngine(inventory(), results).verdict()
         self.assertEqual(verdict["coverage_percent"], 100.0)
         self.assertEqual(verdict["counts"]["not_supported"], 7)
+
+    def test_pcie_and_power_are_first_class_components(self):
+        verdict = HealthEngine(inventory(), {}).verdict()
+        labels = {c["component"]: c["label"] for c in verdict["components"]}
+        self.assertEqual(labels["pcie"], "PCIe Links")
+        self.assertEqual(labels["power"], "Power")
+        untested = next(c for c in verdict["components"] if c["component"] == "pcie")
+        self.assertEqual(untested["status"], "not_tested")
 
     def test_unsupported_reports_reason(self):
         verdict = HealthEngine(inventory(), {}).verdict()

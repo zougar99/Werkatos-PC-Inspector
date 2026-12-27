@@ -18,6 +18,8 @@ import platform
 from typing import Any, Dict, List, Optional
 
 from . import parsers
+from .pcie import PcieEngine
+from .power import PowerEngine
 
 PROC = "/proc"
 SYS = "/sys"
@@ -56,8 +58,16 @@ class HardwareDetector:
 
     def __init__(self, root: str = "/") -> None:
         # ``root`` exists so tests can point the detector at a fixture tree.
+        self.root = root
         self.proc = os.path.join(root, "proc") if root != "/" else PROC
         self.sys = os.path.join(root, "sys") if root != "/" else SYS
+        # Power and PCIe need their own state (energy deltas) so they are engines
+        # rather than plain reads; the detector only exposes their snapshot.
+        self.power_engine = PowerEngine(root)
+        self.pcie_engine = PcieEngine(root)
+        # Filesystem usage must never be read from the host when a fixture tree
+        # is in use, or a test would silently report the container's disks.
+        self.reads_live_system = root == "/"
 
     # -- system ------------------------------------------------------------
     def system(self) -> Dict[str, Any]:
@@ -257,7 +267,8 @@ class HardwareDetector:
             "total_bytes": total,
             "total_human": parsers.human_bytes(total),
             "devices": devices,
-            "source": "/sys/block, /proc/mounts",
+            "filesystems": self.filesystems(),
+            "source": "/sys/block, /proc/mounts, statvfs",
         }
 
     # -- battery -----------------------------------------------------------
@@ -635,6 +646,65 @@ class HardwareDetector:
             "source": "/sys/class/net",
         }
 
+    # -- filesystems -------------------------------------------------------
+    def filesystems(self) -> List[Dict[str, Any]]:
+        """Real filesystems with their free space, measured with statvfs.
+
+        Pseudo filesystems are excluded: reporting that /proc is 0% full is
+        noise, and a user asked for storage health is asking about disks.
+        """
+        text = _read(os.path.join(self.proc, "self", "mounts")) or _read(os.path.join(self.proc, "mounts")) or ""
+        pseudo = {
+            "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2",
+            "securityfs", "pstore", "bpf", "debugfs", "tracefs", "hugetlbfs",
+            "mqueue", "configfs", "fusectl", "autofs", "binfmt_misc", "overlay",
+            "ramfs", "nsfs", "efivarfs", "squashfs", "fuse.gvfsd-fuse", "fuse.portal",
+        }
+        seen = set()
+        entries: List[Dict[str, Any]] = []
+
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            device, mount, fstype = parts[0], parts[1].replace("\\040", " "), parts[2]
+            if fstype in pseudo or not device.startswith("/dev/"):
+                continue
+            if mount in seen:
+                continue
+            seen.add(mount)
+
+            entry: Dict[str, Any] = {"device": device, "mount": mount, "fstype": fstype}
+            if self.reads_live_system:
+                try:
+                    stat = os.statvfs(mount)
+                    total = stat.f_blocks * stat.f_frsize
+                    free = stat.f_bavail * stat.f_frsize
+                    available = stat.f_bfree * stat.f_frsize
+                    used = max(0, total - available)
+                    entry.update(
+                        {
+                            "total_bytes": total,
+                            "free_bytes": free,
+                            "used_bytes": used,
+                            "used_percent": round(used / total * 100.0, 1) if total else None,
+                            "total_human": parsers.human_bytes(total),
+                            "free_human": parsers.human_bytes(free),
+                        }
+                    )
+                except OSError as exc:
+                    entry["error"] = str(exc)
+            entries.append(entry)
+
+        return entries
+
+    # -- power and PCIe ----------------------------------------------------
+    def power(self) -> Dict[str, Any]:
+        return self.power_engine.snapshot()
+
+    def pcie(self) -> Dict[str, Any]:
+        return self.pcie_engine.snapshot()
+
     # -- full inventory ----------------------------------------------------
     def inventory(self) -> Dict[str, Any]:
         return {
@@ -653,6 +723,8 @@ class HardwareDetector:
             "display": self.display(),
             "input": self.input_devices(),
             "pci": self.pci(),
+            "pcie": self.pcie(),
+            "power": self.power(),
         }
 
     def coverage(self, inventory: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -665,6 +737,7 @@ class HardwareDetector:
         keys = [
             "cpu", "gpu", "memory", "storage", "battery", "motherboard",
             "firmware", "network", "usb", "audio", "display", "input", "cooling", "pci",
+            "pcie", "power",
         ]
         supported = [k for k in keys if inv.get(k, {}).get("supported")]
         return {

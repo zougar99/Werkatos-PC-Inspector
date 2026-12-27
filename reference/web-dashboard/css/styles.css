@@ -719,3 +719,20 @@ a { color: var(--accent-bright); text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
+
+/* --------------------------------------------------------------- advisor --
+   Recommendations are prose, not numbers: give them room to breathe and a
+   severity spine so the critical ones read first. */
+.advice-actions {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--text-dim, #93a3bd);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.advice-actions li { margin-bottom: 4px; }
+
+.rail-card[data-severity="critical"] { border-left: 3px solid #ef4444; }
+.rail-card[data-severity="warning"] { border-left: 3px solid #f59e0b; }
+.rail-card[data-severity="info"] { border-left: 3px solid rgba(120, 152, 205, 0.45); }

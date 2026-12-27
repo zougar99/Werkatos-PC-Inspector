@@ -16,6 +16,7 @@
     { id: "hardware", label: "Hardware", icon: "hardware" },
     { id: "monitoring", label: "Monitoring", icon: "monitoring" },
     { section: "Diagnose" },
+    { id: "advisor", label: "Advisor", icon: "activity" },
     { id: "diagnostics", label: "Diagnostics", icon: "tests" },
     { id: "tests", label: "Tests & Reports", icon: "reports" },
     { section: "System" },
@@ -29,6 +30,7 @@
     overview: ["Overview", "Hardware intelligence & diagnostics"],
     hardware: ["Hardware", "Detected components and provenance"],
     monitoring: ["Monitoring", "Sensor history, live readings and audit trail"],
+    advisor: ["Advisor", "Recommendations, evidence and what changed"],
     diagnostics: ["Diagnostics Center", "Run evidence-based tests per component"],
     tests: ["Tests & Reports", "Every run, its evidence and its fingerprint"],
     packages: ["Packages", "Open-source diagnostic tools and licenses"],
@@ -44,6 +46,10 @@
     alerts: [],
     processes: [],
     modules: [],
+    advice: null,
+    changes: null,
+    pcie: null,
+    power: null,
     tests: [],
     reports: [],
     packages: null,
@@ -572,7 +578,163 @@
           ". These are honest gaps, not failures — a virtual machine will never expose a battery or a GPU sensor.</p>"
         : "") +
       "</section>" +
-      '<div class="module-grid">' + cards + "</div>";
+      '<div class="module-grid">' + cards + "</div>" +
+      pciePanel() + powerPanel();
+  }
+
+
+
+  function pciePanel() {
+    const pcie = state.pcie;
+    if (!pcie) return "";
+    if (!pcie.supported) {
+      return '<section class="panel" style="padding:16px">' +
+        sectionHead("PCIe links", "Negotiated width and generation per device") +
+        empty("pci", "No PCI topology exposed", pcie.reason || "This machine does not expose /sys/bus/pci/devices.") +
+        "</section>";
+    }
+    const rows = (pcie.devices || []).map((device) =>
+      "<tr><td>" + esc(device.bdf) + "</td><td>" + esc(device.class_label) + "</td>" +
+      "<td>" + esc(device.driver || "—") + "</td>" +
+      "<td>" + esc(device.current_link_speed || "—") + " x" + esc(device.current_link_width) + "</td>" +
+      "<td>" + esc(device.max_link_speed || "—") + " x" + esc(device.max_link_width) + "</td>" +
+      "<td>" + (device.width_downgraded ? badge("attention", "Narrowed")
+                : device.speed_downgraded ? badge("not_supported", "Downshifted") : badge("ok", "Full")) + "</td>" +
+      "<td>" + esc(device.aer_correctable === null || device.aer_correctable === undefined ? "—" : device.aer_correctable) + "</td></tr>").join("");
+
+    return '<section class="panel" style="padding:16px">' +
+      sectionHead("PCIe links", pcie.device_count + " link(s) negotiated") +
+      '<table class="table"><thead><tr><th>Device</th><th>Class</th><th>Driver</th><th>Current</th>' +
+      "<th>Maximum</th><th>State</th><th>AER</th></tr></thead><tbody>" + rows + "</tbody></table>" +
+      '<p class="rail-sub" style="margin-top:10px">' + esc(pcie.note || "") + "</p></section>";
+  }
+
+  function powerPanel() {
+    const power = state.power;
+    if (!power) return "";
+    if (!power.supported) {
+      return '<section class="panel" style="padding:16px">' +
+        sectionHead("Power", "Package watts, battery draw and CPU power policy") +
+        empty("zap", "No power telemetry", power.reason || "This platform exposes no energy counter.") +
+        "</section>";
+    }
+    const zones = (power.rapl && power.rapl.zones) || [];
+    const zoneRows = zones.map((zone) =>
+      '<div class="flow-row"><span class="flow-label">' + esc(zone.zone) + "</span>" +
+      '<span class="flow-value">' + (zone.watts === null || zone.watts === undefined ? "warming up" : fmtNumber(zone.watts, 2) + " W") + "</span></div>").join("");
+    const battery = power.battery || {};
+    const policy = power.cpu_policy || {};
+
+    return '<section class="panel" style="padding:16px">' +
+      sectionHead("Power", "Package watts, battery draw and CPU power policy") +
+      '<div class="health-chips">' +
+        chip("Package", power.rapl && power.rapl.total_watts !== null && power.rapl.total_watts !== undefined
+          ? fmtNumber(power.rapl.total_watts, 2) : null, " W") +
+        chip("Battery draw", battery.power_w !== undefined && battery.power_w !== null ? fmtNumber(battery.power_w, 2) : null, " W") +
+        chip("Governor", policy.governor || null) +
+        chip("Platform profile", policy.platform_profile || null) +
+      "</div>" +
+      (zoneRows ? '<div style="margin-top:12px">' + zoneRows + "</div>" : "") +
+      '<p class="rail-sub" style="margin-top:10px">Watts are computed from two energy-counter samples, so the ' +
+        "first read after start-up reports nothing rather than zero.</p></section>";
+  }
+
+  /* --------------------------------------------------------------- advisor */
+  async function loadAdvisor() {
+    const [advice, changes] = await Promise.all([
+      api("/advice").catch(() => ({ items: [], counts: {} })),
+      api("/system/changes").catch(() => ({ available: false })),
+    ]);
+    state.advice = advice;
+    state.changes = changes;
+  }
+
+  async function loadTopology() {
+    const [pcie, power] = await Promise.all([
+      api("/system/pcie").catch(() => ({ supported: false })),
+      api("/system/power").catch(() => ({ supported: false })),
+    ]);
+    state.pcie = pcie;
+    state.power = power;
+  }
+
+  function severityTone(severity) {
+    return severity === "critical" ? "fail" : severity === "warning" ? "attention" : "not_supported";
+  }
+
+  function adviceCard(item) {
+    const evidence = item.evidence || {};
+    const facts = ["component", "metric", "value", "source"]
+      .filter((key) => evidence[key] !== undefined && evidence[key] !== null)
+      .map((key) => '<span class="chip">' + esc(key) + " <b>" + esc(evidence[key]) + "</b></span>")
+      .join("");
+    const actions = (item.actions || []).map((action) => "<li>" + esc(action) + "</li>").join("");
+    return '<article class="panel rail-card" data-severity="' + esc(item.severity) + '">' +
+      '<div class="rail-title">' + icon(STATUS_ICONS[severityTone(item.severity)] || "info") +
+        esc(item.title) + '<span class="spacer"></span>' +
+        badge(severityTone(item.severity), item.severity.toUpperCase()) + "</div>" +
+      '<p class="rail-sub">' + esc(item.rationale) + "</p>" +
+      (actions ? '<ul class="advice-actions">' + actions + "</ul>" : "") +
+      '<div class="health-chips">' + facts + "</div>" +
+      '<div class="rail-sub" style="margin-top:10px">Confidence: <b>' + esc(item.confidence) +
+        "</b> · applied automatically: <b>" + (item.automatically_applied ? "yes" : "no") + "</b></div>" +
+      "</article>";
+  }
+
+  function changesPanel() {
+    const changes = state.changes || {};
+    if (!changes.available) {
+      return '<section class="panel" style="padding:16px">' +
+        sectionHead("What changed", "Hardware snapshots compared structurally") +
+        empty("clock", "Nothing to compare yet", changes.reason ||
+          "A second snapshot is needed before anything can be compared.") + "</section>";
+    }
+
+    const timeline = changes.timeline || [];
+    const rows = timeline.map((entry) => {
+      const items = (entry.entries || []).slice(0, 8).map((change) =>
+        '<div class="flow-row"><span class="flow-label" style="font-family:var(--mono);font-size:11px">' +
+          esc(change.path) + '</span><span class="flow-value">' +
+          (change.kind === "changed"
+            ? esc(change.previous) + " → " + esc(change.current)
+            : (change.kind === "added" ? "added: " : "removed: ") + esc(change.kind === "added" ? change.current : change.previous)) +
+          "</span></div>").join("");
+      return '<div class="panel" style="padding:14px;margin-bottom:12px">' +
+        '<div class="rail-title">' + icon("clock") + esc(relTime(entry.to && entry.to.created_at)) +
+          '<span class="spacer"></span>' + badge(entry.by_severity.high ? "attention" : "ok", entry.total + " change(s)") + "</div>" +
+        '<div class="rail-sub">' + esc(entry.headline) + "</div>" + items + "</div>";
+    }).join("");
+
+    return '<section class="panel" style="padding:16px">' +
+      sectionHead("What changed", "Hardware snapshots compared structurally") +
+      '<p class="rail-sub">' + esc((changes.latest && changes.latest.headline) || "") + "</p>" +
+      (rows || empty("clock", "No changes", "The last snapshots are identical.")) + "</section>";
+  }
+
+  function renderAdvisor() {
+    const advice = state.advice;
+    if (!advice) return skeleton();
+    const counts = advice.counts || {};
+    const items = advice.items || [];
+
+    const summary = '<section class="panel" style="padding:16px">' +
+      sectionHead("Recommendations", advice.headline || "") +
+      '<div class="health-chips">' +
+        badge("fail", counts.critical + " critical") +
+        badge("attention", counts.warning + " warning") +
+        badge("not_supported", counts.info + " info") +
+        chip("Mode", (advice.policy || {}).mode || "deterministic-rules") +
+        chip("Network required", (advice.policy || {}).network_required ? "yes" : "no") +
+      "</div>" +
+      '<p class="rail-sub" style="margin-top:12px">Every item below is produced by a rule that compares a ' +
+        "measured value with a documented threshold. Nothing is executed automatically, and nothing leaves this machine.</p>" +
+      "</section>";
+
+    const cards = items.length
+      ? '<div class="module-grid">' + items.map(adviceCard).join("") + "</div>"
+      : empty("ok", "No findings", advice.headline || "Nothing measured crossed a threshold.");
+
+    return summary + changesPanel() + cards;
   }
 
   /* ----------------------------------------------------------- monitoring */
@@ -882,6 +1044,7 @@
     if (state.route === "overview") html = renderOverview();
     else if (state.route === "hardware") html = renderHardware();
     else if (state.route === "monitoring") html = renderMonitoring();
+    else if (state.route === "advisor") html = renderAdvisor();
     else if (state.route === "diagnostics") html = renderDiagnostics();
     else if (state.route === "tests") html = renderTests();
     else if (state.route === "packages") html = renderPackages();
@@ -1160,6 +1323,7 @@
       if (state.route === "overview" || state.route === "hardware" || state.route === "settings") {
         await loadOverview();
       }
+      if (state.route === "hardware") await loadTopology();
       if (state.route === "diagnostics") {
         await loadOverview().catch(() => {});
         await loadModules();
@@ -1168,6 +1332,7 @@
         const payload = await api("/reports");
         state.results = (payload.results || []).concat([]);
       }
+      if (state.route === "advisor") await loadAdvisor();
       if (state.route === "packages") await loadPackages();
       if (state.route === "monitoring") await loadMonitoring();
       setOnline(true);

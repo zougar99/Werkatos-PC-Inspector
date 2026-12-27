@@ -7,12 +7,17 @@
 //! Bind address defaults to loopback: this process can read privileged hardware
 //! state, so exposing it must be an explicit decision.
 
+mod advice;
 mod api;
+mod changes;
 mod db;
 mod hardware;
 mod health;
+mod html;
 mod orchestrator;
+mod pcie;
 mod pdf;
+mod power;
 mod sensors;
 
 use std::collections::HashSet;
@@ -21,6 +26,8 @@ use std::sync::{Arc, Mutex};
 use api::AppState;
 use db::{utc_now, Database};
 use hardware::HardwareDetector;
+use pcie::PcieEngine;
+use power::PowerEngine;
 use sensors::SensorEngine;
 
 const DEFAULT_PORT: u16 = 8765;
@@ -81,19 +88,23 @@ async fn main() {
 
     let hardware = Arc::new(HardwareDetector::new());
     let sensors = Arc::new(SensorEngine::new());
+    let power = Arc::new(PowerEngine::new());
+    let pcie = Arc::new(PcieEngine::new());
 
     // Record the initial inventory so change detection has a baseline.
     let inventory = hardware.inventory();
     if let Err(message) = database.save_snapshot(&inventory) {
         eprintln!("warning: could not store initial snapshot: {}", message);
     }
-    let _ = database.set_version("backend", "0.1.0");
+    let _ = database.set_version("backend", "0.2.0");
     let _ = database.set_version("schema", "1");
 
     let state = Arc::new(AppState {
         db: Arc::clone(&database),
         hardware: Arc::clone(&hardware),
         sensors: Arc::clone(&sensors),
+        power: Arc::clone(&power),
+        pcie: Arc::clone(&pcie),
         started_at: utc_now(),
         running: Mutex::new(HashSet::new()),
     });

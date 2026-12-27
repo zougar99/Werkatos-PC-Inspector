@@ -59,6 +59,7 @@ Window {
 
                     Text {
                         text: root.currentPage === "overview" ? qsTr("Overview")
+                            : root.currentPage === "advisor" ? qsTr("Advisor")
                             : root.currentPage === "diagnostics" ? qsTr("Diagnostics Center")
                             : root.currentPage === "reports" ? qsTr("Tests & Reports")
                             : qsTr("Settings")
@@ -117,7 +118,9 @@ Window {
                 anchors.right: parent.right
                 anchors.bottom: statusbar.top
 
-                sourceComponent: root.currentPage === "overview" ? overviewComponent : placeholderComponent
+                sourceComponent: root.currentPage === "overview" ? overviewComponent
+                                 : root.currentPage === "advisor" ? advisorComponent
+                                 : placeholderComponent
             }
 
             Component {
@@ -129,6 +132,17 @@ Window {
                     onRunTest: function (module, profile, allowStress, duration) {
                         api.startTest(module, profile, allowStress, duration)
                     }
+                }
+            }
+
+            Component {
+                id: advisorComponent
+                AdvisorPage {
+                    theme: theme
+                    advice: api.advice
+                    power: api.power
+                    pcie: api.pcie
+                    onMeasurePower: api.measurePower()
                 }
             }
 

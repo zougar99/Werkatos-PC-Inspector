@@ -45,6 +45,7 @@ qt_add_qml_module(werkatos-frontend
         qml/components/SectionHeader.qml
         qml/components/VerdictBanner.qml
         qml/pages/OverviewPage.qml
+        qml/pages/AdvisorPage.qml
         qml/pages/PlaceholderPage.qml
 )
 

@@ -31,6 +31,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import parsers, reports
+from .advice import AdviceEngine
+from .changes import ChangeEngine
 from .database import Database, fingerprint, utc_now
 from .hardware import HardwareDetector
 from .health import HealthEngine
@@ -131,6 +133,8 @@ class WerkatosService:
         cpu = inventory.get("cpu") or {}
         sensors_block = self.sensors.hwmon_channels()
         verdict = self.verdict()
+        change_summary = self.changes()
+        latest_change = (change_summary.get("latest") or {}) if change_summary.get("available") else {}
 
         return {
             "system": inventory.get("system"),
@@ -184,6 +188,22 @@ class WerkatosService:
             "input": inventory.get("input"),
             "audio": inventory.get("audio"),
             "display": inventory.get("display"),
+            "pcie": inventory.get("pcie"),
+            "power": {
+                "detected": (inventory.get("power") or {}).get("supported", False),
+                "supported": (inventory.get("power") or {}).get("supported", False),
+                "package_watts": ((inventory.get("power") or {}).get("rapl") or {}).get("total_watts"),
+                "zones": ((inventory.get("power") or {}).get("rapl") or {}).get("zones"),
+                "battery": (inventory.get("power") or {}).get("battery"),
+                "cpu_policy": (inventory.get("power") or {}).get("cpu_policy"),
+                "reason": (inventory.get("power") or {}).get("reason"),
+            },
+            "changes": {
+                "available": bool(change_summary.get("available")),
+                "headline": latest_change.get("headline") or change_summary.get("reason"),
+                "total": latest_change.get("total") or 0,
+                "by_severity": latest_change.get("by_severity") or {},
+            },
             "network_rates": live.get("network"),
             "health": {
                 "state": verdict["state"],
@@ -199,6 +219,20 @@ class WerkatosService:
     def verdict(self) -> Dict[str, Any]:
         engine = HealthEngine(self.inventory(), self.db.latest_results_by_module())
         return engine.verdict()
+
+    # -- phases 2 additions ------------------------------------------------
+    def changes(self) -> Dict[str, Any]:
+        """What moved between the stored snapshots, newest comparison first."""
+        return ChangeEngine().since(self.db.latest_snapshots(6))
+
+    def advice(self) -> Dict[str, Any]:
+        engine = AdviceEngine(
+            self.inventory(),
+            self.verdict(),
+            self.changes(),
+            self.db.recent_results(50),
+        )
+        return engine.report()
 
     # -- background monitor ------------------------------------------------
     def start_monitor(self, interval: float = 3.0) -> None:
@@ -346,6 +380,42 @@ class WerkatosHandler(BaseHTTPRequestHandler):
             self._send_json({"readings": svc.db.sensor_history(limit)})
             return
 
+        if method == "GET" and route == "/system/power":
+            power = dict(svc.inventory().get("power") or {})
+            power["measured_at"] = utc_now()
+            self._send_json(power)
+            return
+
+        if method == "POST" and route == "/system/power/measure":
+            # An explicit measurement costs ~0.75 s; the polling endpoint above
+            # stays cheap and returns whatever the last sample produced.
+            plateau = svc.detector.power_engine.plateau(samples=3, interval=0.25)
+            plateau["measured_at"] = utc_now()
+            plateau["source"] = "/sys/class/powercap/*/energy_uj (three samples)"
+            self._send_json(plateau)
+            return
+
+        if method == "GET" and route == "/system/pcie":
+            snapshot = dict(svc.inventory().get("pcie") or {})
+            snapshot["link_table"] = svc.detector.pcie_engine.link_table() if snapshot.get("supported") else []
+            self._send_json(snapshot)
+            return
+
+        if method == "GET" and route == "/system/changes":
+            summary = svc.changes()
+            if summary.get("available"):
+                limit = _int_query(query, "limit", 25)
+                summary["timeline"] = [
+                    dict(entry, entries=entry.get("entries", [])[:limit])
+                    for entry in summary.get("timeline", [])
+                ][:5]
+            self._send_json(summary)
+            return
+
+        if method == "GET" and route == "/advice":
+            self._send_json(svc.advice())
+            return
+
         if method == "GET" and route == "/system/update":
             versions = svc.db.versions()
             self._send_json({
@@ -447,7 +517,7 @@ class WerkatosHandler(BaseHTTPRequestHandler):
             })
             return
 
-        match = re.match(r"^/reports/([0-9a-fA-F-]{8,})(\.pdf|\.json)?$", route)
+        match = re.match(r"^/reports/([0-9a-fA-F-]{8,})(\.pdf|\.json|\.html)?$", route)
         if method == "GET" and match:
             session_id = match.group(1)
             report = reports.build_session_report(svc.db, session_id)
@@ -455,6 +525,17 @@ class WerkatosHandler(BaseHTTPRequestHandler):
                 self._send_error(404, "NOT_FOUND", "Unknown test session")
                 return
             suffix = match.group(2) or ""
+            if suffix == ".html":
+                payload = reports.render_html(report, svc.advice()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(payload)
+                svc.db.audit("GET", self.path, 200)
+                return
+
             if suffix == ".pdf":
                 session = report.get("session") or {}
                 session["hostname"] = (svc.inventory().get("system") or {}).get("hostname")

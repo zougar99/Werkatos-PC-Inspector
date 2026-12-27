@@ -147,6 +147,27 @@ impl Database {
         Ok(())
     }
 
+    /// Newest-first snapshots, used by change detection.
+    pub fn latest_snapshots(&self, limit: i64) -> Vec<Value> {
+        let conn = self.lock();
+        let mut out = Vec::new();
+        if let Ok(mut statement) = conn.prepare(
+            "SELECT id, created_at, payload_json FROM hardware_snapshots ORDER BY id DESC LIMIT ?1",
+        ) {
+            if let Ok(rows) = statement.query_map(params![limit], |row| {
+                let payload: String = row.get(2)?;
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "created_at": row.get::<_, String>(1)?,
+                    "payload": serde_json::from_str(&payload).unwrap_or(Value::Null),
+                }))
+            }) {
+                out.extend(rows.flatten());
+            }
+        }
+        out
+    }
+
     pub fn snapshot_count(&self) -> i64 {
         let conn = self.lock();
         conn.query_row("SELECT COUNT(*) FROM hardware_snapshots", [], |row| row.get(0))

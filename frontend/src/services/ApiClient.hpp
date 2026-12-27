@@ -24,6 +24,9 @@ class ApiClient : public QObject
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QVariantMap overview READ overview NOTIFY overviewChanged)
     Q_PROPERTY(QVariantMap verdict READ verdict NOTIFY verdictChanged)
+    Q_PROPERTY(QVariantMap advice READ advice NOTIFY adviceChanged)
+    Q_PROPERTY(QVariantMap power READ power NOTIFY powerChanged)
+    Q_PROPERTY(QVariantMap pcie READ pcie NOTIFY pcieChanged)
     Q_PROPERTY(QString version READ version NOTIFY versionChanged)
 
 public:
@@ -33,12 +36,18 @@ public:
     QString statusText() const { return m_statusText; }
     QVariantMap overview() const { return m_overview; }
     QVariantMap verdict() const { return m_verdict; }
+    QVariantMap advice() const { return m_advice; }
+    QVariantMap power() const { return m_power; }
+    QVariantMap pcie() const { return m_pcie; }
     QString version() const { return m_version; }
 
     void setBaseUrl(const QString &url) { m_baseUrl = url; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshVerdict();
+    Q_INVOKABLE void refreshAdvice();
+    Q_INVOKABLE void refreshTopology();
+    Q_INVOKABLE void measurePower();
     Q_INVOKABLE void startTest(const QString &module, const QString &profile,
                                bool allowStress, int durationSeconds);
 
@@ -47,6 +56,9 @@ signals:
     void statusTextChanged();
     void overviewChanged();
     void verdictChanged();
+    void adviceChanged();
+    void powerChanged();
+    void pcieChanged();
     void versionChanged();
     void testAccepted(const QString &sessionId, const QString &module);
     void requestFailed(const QString &message);
@@ -63,5 +75,8 @@ private:
     QString m_version = QStringLiteral("0.1.0");
     QVariantMap m_overview;
     QVariantMap m_verdict;
+    QVariantMap m_advice;
+    QVariantMap m_power;
+    QVariantMap m_pcie;
     bool m_connected = false;
 };

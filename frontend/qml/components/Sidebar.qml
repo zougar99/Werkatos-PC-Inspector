@@ -76,6 +76,7 @@ Rectangle {
         Repeater {
             model: [
                 { id: "overview", label: "Overview", icon: "gauge" },
+                { id: "advisor", label: "Advisor", icon: "shield" },
                 { id: "diagnostics", label: "Diagnostics", icon: "activity" },
                 { id: "reports", label: "Tests & Reports", icon: "database" },
                 { id: "settings", label: "Settings", icon: "shield" }
