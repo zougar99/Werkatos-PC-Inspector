@@ -1,0 +1,31 @@
+[Unit]
+Description=Werkatos PC Inspector — local diagnostics core
+Documentation=file:/usr/share/doc/werkatos/architecture.md
+After=local-fs.target
+Before=werkatos-frontend.service
+
+[Service]
+Type=simple
+User=werkatos
+Group=werkatos
+StateDirectory=werkatos
+ExecStart=/usr/bin/werkatos-core --host 127.0.0.1 --port 8765 --db /var/lib/werkatos/werkatos.db
+Restart=on-failure
+RestartSec=2
+
+# Hardening: the core reads /proc and /sys and writes only its own state
+# directory. It never needs a shell or a TTY.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/werkatos
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

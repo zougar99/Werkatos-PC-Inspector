@@ -1,0 +1,24 @@
+# Runtime state — never committed (local machine data)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Rust
+backend/target/
+
+# Qt / CMake
+frontend/build/
+CMakeCache.txt
+CMakeFiles/
+
+# Editors and OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/

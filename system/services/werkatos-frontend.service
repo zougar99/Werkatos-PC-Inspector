@@ -1,0 +1,21 @@
+[Unit]
+Description=Werkatos PC Inspector — dashboard
+After=werkatos-core.service graphical.target
+Requires=werkatos-core.service
+
+[Service]
+Type=simple
+User=werkatos
+Group=werkatos
+Environment=QT_QPA_PLATFORM=wayland
+Environment=WERKATOS_API=http://127.0.0.1:8765/api/v1
+ExecStart=/usr/bin/werkatos-frontend
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/werkatos
+
+[Install]
+WantedBy=graphical.target
