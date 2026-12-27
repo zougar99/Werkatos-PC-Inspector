@@ -1,0 +1,39 @@
+# Maintainer: Werkatos <maintainer@werkatos.local>
+pkgname=werkatos-pc-inspector
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Offline-first hardware intelligence and diagnostics platform"
+arch=('x86_64' 'aarch64')
+url="https://github.com/zougar99/Werkatos-PC-Inspector"
+license=('MIT')
+depends=('gcc-libs' 'qt6-base' 'qt6-declarative' 'qt6-svg')
+makedepends=('cargo' 'cmake' 'ninja' 'qt6-tools')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/zougar99/Werkatos-PC-Inspector/archive/refs/heads/main.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/Werkatos-PC-Inspector-main"
+
+  export CARGO_HOME="$srcdir/cargo-home"
+  cargo build --release --manifest-path backend/Cargo.toml
+
+  cmake -S frontend -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+package() {
+  cd "$srcdir/Werkatos-PC-Inspector-main"
+
+  install -Dm755 backend/target/release/werkatos-core "$pkgdir/usr/bin/werkatos-core"
+  install -Dm755 build/werkatos-frontend "$pkgdir/usr/bin/werkatos-frontend"
+
+  install -Dm644 system/services/werkatos-core.service \
+    "$pkgdir/usr/lib/systemd/system/werkatos-core.service"
+  install -Dm644 database/migrations/0001_init.sql \
+    "$pkgdir/usr/share/werkatos/migrations/0001_init.sql"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  # The service needs a writable data directory owned by the unprivileged user.
+  install -dm775 "$pkgdir/var/lib/werkatos"
+}

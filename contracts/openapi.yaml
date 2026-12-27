@@ -1,0 +1,826 @@
+openapi: 3.0.3
+info:
+  title: Werkatos PC Inspector — Local API
+  version: 0.1.0-phase1
+  description: |
+    The local-only contract between the Werkatos frontend (Qt 6 / QML) and the
+    backend core (Rust / Axum; `reference/` is the executable Python mirror used
+    to verify this contract).
+
+    Two rules shape this API:
+
+    * **No invented data.** A value the machine cannot supply is `null`, and the
+      owning component is reported with `supported: false` plus a `reason`.
+    * **No shell surface.** The HTTP API cannot name a command. External tools are
+      reached only through fixed-argv adapters (`packages/adapters`).
+  contact:
+    name: Werkatos PC Inspector
+  license:
+    name: MIT
+servers:
+  - url: http://127.0.0.1:8765/api/v1
+    description: Loopback only. Remote binding is opt-in via `--host` and never a default.
+security:
+  - bearerAuth: []
+  - {}
+tags:
+  - name: system
+  - name: hardware
+  - name: diagnostics
+  - name: reports
+  - name: operations
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      summary: Liveness and build identity
+      responses:
+        "200":
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string }
+                  version: { type: string }
+                  schema_version: { type: string }
+                  started_at: { type: string, format: date-time }
+                  uptime_seconds: { type: integer }
+                  offline: { type: boolean, example: true }
+                  bind: { type: string, example: local-only }
+
+  /system/overview:
+    get:
+      tags: [system]
+      summary: Everything the Overview dashboard needs in one call
+      responses:
+        "200":
+          description: Aggregated snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  system: { $ref: "#/components/schemas/SystemInfo" }
+                  cpu: { $ref: "#/components/schemas/CpuInfo" }
+                  gpu: { $ref: "#/components/schemas/ComponentStatus" }
+                  memory: { $ref: "#/components/schemas/MemoryInfo" }
+                  storage: { $ref: "#/components/schemas/StorageInfo" }
+                  battery: { $ref: "#/components/schemas/ComponentStatus" }
+                  sensors: { $ref: "#/components/schemas/SensorSnapshot" }
+                  network: { $ref: "#/components/schemas/ComponentStatus" }
+                  motherboard: { $ref: "#/components/schemas/ComponentStatus" }
+                  firmware: { $ref: "#/components/schemas/ComponentStatus" }
+                  input: { $ref: "#/components/schemas/ComponentStatus" }
+                  audio: { $ref: "#/components/schemas/ComponentStatus" }
+                  display: { $ref: "#/components/schemas/ComponentStatus" }
+                  network_rates: { $ref: "#/components/schemas/NetworkRates" }
+                  health:
+                    type: object
+                    properties:
+                      state: { $ref: "#/components/schemas/VerdictState" }
+                      headline: { type: string }
+                      coverage_percent: { type: number }
+                      counts: { $ref: "#/components/schemas/VerdictCounts" }
+                  coverage: { $ref: "#/components/schemas/Coverage" }
+                  recent_tests:
+                    type: array
+                    items: { $ref: "#/components/schemas/TestResult" }
+                  generated_at: { type: string, format: date-time }
+
+  /system/sensors:
+    get:
+      tags: [system]
+      summary: Live sensor readings (sampled, not stored)
+      responses:
+        "200":
+          description: Current measurements
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SensorSnapshot" }
+
+  /system/sensors/history:
+    get:
+      tags: [system]
+      summary: Stored sensor readings from SQLite
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 200, maximum: 2000 }
+      responses:
+        "200":
+          description: Readings ordered oldest to newest
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  readings:
+                    type: array
+                    items: { $ref: "#/components/schemas/SensorReading" }
+
+  /system/processes:
+    get:
+      tags: [system]
+      summary: Top processes by CPU, sampled over half a second
+      responses:
+        "200":
+          description: Process list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  processes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        pid: { type: integer }
+                        name: { type: string }
+                        cpu_percent: { type: number }
+                        rss_bytes: { type: integer }
+                        rss_human: { type: string }
+
+  /system/audit-log:
+    get:
+      tags: [system]
+      summary: Recent API calls (local audit trail)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100 }
+      responses:
+        "200":
+          description: Audit entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        created_at: { type: string }
+                        method: { type: string }
+                        path: { type: string }
+                        status: { type: integer }
+
+  /system/update:
+    get:
+      tags: [operations]
+      summary: Update channel availability
+      description: |
+        Phase 6. This endpoint deliberately reports unsupported capabilities with
+        a reason instead of faking a version check. Signed verification uses a
+        public key baked into the image — never a GitHub credential.
+      responses:
+        "200":
+          description: Update state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  current_version: { type: string }
+                  channel: { type: string }
+                  online_check: { $ref: "#/components/schemas/Capability" }
+                  offline_usb: { $ref: "#/components/schemas/Capability" }
+                  signature_verification: { $ref: "#/components/schemas/Capability" }
+
+  /hardware:
+    get:
+      tags: [hardware]
+      summary: Full hardware inventory with provenance
+      responses:
+        "200":
+          description: Inventory plus detection coverage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inventory:
+                    type: object
+                    additionalProperties: { $ref: "#/components/schemas/ComponentStatus" }
+                  coverage: { $ref: "#/components/schemas/Coverage" }
+                  snapshot_count: { type: integer }
+
+  /hardware/history:
+    get:
+      tags: [hardware]
+      summary: Hardware change detection between the two latest snapshots
+      responses:
+        "200":
+          description: Changes, or an explanation that comparison is not possible yet
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available: { type: boolean }
+                  reason: { type: string }
+                  from_snapshot: { type: object }
+                  to_snapshot: { type: object }
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        component: { type: string }
+                        change: { type: string, enum: [added, removed, modified] }
+                        from: { type: string }
+                        to: { type: string }
+                        detail: { type: string }
+
+  /memory:
+    get: { tags: [hardware], summary: Memory detail, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/MemoryInfo" } } } } } }
+  /storage:
+    get: { tags: [hardware], summary: Storage detail, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/StorageInfo" } } } } } }
+  /battery:
+    get: { tags: [hardware], summary: Battery detail, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/ComponentStatus" } } } } } }
+  /cpu:
+    get: { tags: [hardware], summary: CPU detail, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/CpuInfo" } } } } } }
+  /gpu:
+    get: { tags: [hardware], summary: GPU detail, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/ComponentStatus" } } } } } }
+  /pci:
+    get: { tags: [hardware], summary: PCI bus devices, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/ComponentStatus" } } } } } }
+  /usb:
+    get: { tags: [hardware], summary: USB devices, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/ComponentStatus" } } } } } }
+  /network:
+    get: { tags: [hardware], summary: Network interfaces, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/ComponentStatus" } } } } } }
+
+  /diagnostics/modules:
+    get:
+      tags: [diagnostics]
+      summary: Available diagnostic modules and their profiles
+      responses:
+        "200":
+          description: Module catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  modules:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        module: { type: string }
+                        label: { type: string }
+                        supported: { type: boolean }
+                        reason: { type: string, nullable: true }
+                        profiles:
+                          type: array
+                          items: { type: string, enum: [quick, standard, deep] }
+                        deep_requires_stress_consent: { type: boolean }
+                        max_duration_seconds: { type: integer }
+
+  /health/verdict:
+    get:
+      tags: [diagnostics]
+      summary: Evidence-based system health verdict
+      description: |
+        A component is `ok` only when a real test produced passing evidence.
+        Detection alone yields `not_tested`.
+      responses:
+        "200":
+          description: Verdict with per-component evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: { $ref: "#/components/schemas/VerdictState" }
+                  headline: { type: string }
+                  detail: { type: string }
+                  coverage_percent: { type: number }
+                  verified_count: { type: integer }
+                  testable_count: { type: integer }
+                  not_supported_count: { type: integer }
+                  counts: { $ref: "#/components/schemas/VerdictCounts" }
+                  components:
+                    type: array
+                    items: { $ref: "#/components/schemas/ComponentHealth" }
+
+  /tests:
+    get:
+      tags: [diagnostics]
+      summary: Test sessions and stored results
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        "200":
+          description: Sessions and results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tests:
+                    type: array
+                    items: { $ref: "#/components/schemas/TestSession" }
+                  recent_results:
+                    type: array
+                    items: { $ref: "#/components/schemas/TestResult" }
+    post:
+      tags: [diagnostics]
+      summary: Start a diagnostic test
+      description: |
+        Rejected with `400 SAFETY_POLICY` when the request violates policy:
+        unknown module, unknown profile, `destructive: true`, `deep` without
+        `allow_stress`, duration above the cap, or stress on a low battery.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module]
+              properties:
+                module:
+                  type: string
+                  enum: [system, cpu, gpu, memory, storage, battery, motherboard, firmware, network, display, cooling, input, audio]
+                profile:
+                  type: string
+                  enum: [quick, standard, deep]
+                  default: quick
+                duration_seconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 300
+                allow_stress:
+                  type: boolean
+                  default: false
+                destructive:
+                  type: boolean
+                  default: false
+                  description: Always rejected. Present so clients get a clear error.
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TestSession" }
+        "400":
+          $ref: "#/components/responses/Error"
+
+  /tests/{id}:
+    get:
+      tags: [diagnostics]
+      summary: Session status and progress
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TestSession" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /tests/{id}/stop:
+    post:
+      tags: [diagnostics]
+      summary: Cancel a queued or running test
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202": { description: Cancellation requested }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tests/{id}/pause:
+    post:
+      tags: [diagnostics]
+      summary: Pause between checks
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202": { description: Paused }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /tests/{id}/resume:
+    post:
+      tags: [diagnostics]
+      summary: Resume a paused test
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202": { description: Resumed }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /reports:
+    get:
+      tags: [reports]
+      summary: Stored reports and results
+      responses:
+        "200":
+          description: Report index
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reports:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        created_at: { type: string }
+                        session_id: { type: string, nullable: true }
+                        kind: { type: string }
+                        fingerprint: { type: string }
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/TestResult" }
+
+  /reports/{session_id}:
+    get:
+      tags: [reports]
+      summary: Full report payload for a session
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Report with fingerprint
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  report_kind: { type: string }
+                  generated_at: { type: string }
+                  session: { $ref: "#/components/schemas/TestSession" }
+                  evidence:
+                    type: object
+                    nullable: true
+                  verdict: { type: string, nullable: true }
+                  fingerprint: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /reports/{session_id}.pdf:
+    get:
+      tags: [reports]
+      summary: Same report rendered as PDF
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: PDF document
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+
+  /packages:
+    get:
+      tags: [operations]
+      summary: Diagnostic toolchain, licenses and installation state
+      responses:
+        "200":
+          description: Package catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  packages:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        purpose: { type: string }
+                        license: { type: string }
+                        phase: { type: integer }
+                        installed: { type: boolean }
+                        version: { type: string, nullable: true }
+                        adapter_active: { type: boolean }
+                  installed_count: { type: integer }
+                  total: { type: integer }
+
+  /alerts:
+    get:
+      tags: [operations]
+      summary: Threshold alerts raised by the background monitor
+      responses:
+        "200":
+          description: Alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  alerts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        created_at: { type: string }
+                        severity: { type: string, enum: [warning, critical] }
+                        component: { type: string }
+                        message: { type: string }
+                        value: { type: number, nullable: true }
+                        acknowledged: { type: integer }
+
+  /alerts/{id}/ack:
+    post:
+      tags: [operations]
+      summary: Acknowledge an alert
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: Acknowledgement result }
+
+  /events:
+    get:
+      tags: [system]
+      summary: Server-Sent Events stream
+      description: |
+        Emits `snapshot` every ~2 s with live metrics, plus lifecycle events from
+        the orchestrator: `test_queued`, `test_started`, `test_check`,
+        `test_progress`, `test_paused`, `test_resumed`, `test_stop_requested`,
+        `test_completed`, `test_cancelled`.
+      responses:
+        "200":
+          description: Event stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Optional. Enabled only when the server is started with `--token`.
+
+  responses:
+    Error:
+      description: Error envelope
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    enum: [VALIDATION, SAFETY_POLICY, UNAUTHORISED, NOT_FOUND, CONFLICT, INTERNAL]
+                  message: { type: string }
+                  status: { type: integer }
+
+  schemas:
+    VerdictState:
+      type: string
+      enum: [no_problems_detected, attention_needed, problem_found, not_fully_tested]
+    VerdictCounts:
+      type: object
+      properties:
+        ok: { type: integer }
+        attention: { type: integer }
+        fail: { type: integer }
+        not_tested: { type: integer }
+        not_supported: { type: integer }
+    ComponentStatus:
+      type: object
+      description: |
+        Every component block carries `supported` and, when unsupported, a
+        human-readable `reason` explaining why this machine exposes nothing.
+      properties:
+        detected: { type: boolean }
+        supported: { type: boolean }
+        reason: { type: string }
+        source: { type: string, description: "Kernel path(s) the data came from" }
+    Coverage:
+      type: object
+      properties:
+        detected: { type: integer }
+        total: { type: integer }
+        percent: { type: number }
+        supported:
+          type: array
+          items: { type: string }
+        not_supported:
+          type: array
+          items: { type: string }
+    Capability:
+      type: object
+      properties:
+        supported: { type: boolean }
+        reason: { type: string }
+    SystemInfo:
+      type: object
+      properties:
+        hostname: { type: string }
+        os_name: { type: string }
+        kernel: { type: string }
+        architecture: { type: string }
+        uptime_seconds: { type: integer, nullable: true }
+        boot_mode: { type: string, enum: [UEFI, "BIOS/CSM"] }
+        load:
+          type: object
+          properties:
+            load_1: { type: number, nullable: true }
+            load_5: { type: number, nullable: true }
+            load_15: { type: number, nullable: true }
+        source: { type: string }
+    CpuInfo:
+      type: object
+      properties:
+        detected: { type: boolean }
+        supported: { type: boolean }
+        model: { type: string, nullable: true }
+        vendor: { type: string, nullable: true }
+        logical_cores: { type: integer }
+        physical_cores: { type: integer, nullable: true }
+        current_mhz: { type: integer, nullable: true }
+        per_core_mhz:
+          type: array
+          items: { type: integer }
+        usage_percent: { type: number, nullable: true, description: "null until two /proc/stat samples exist" }
+        per_core_percent:
+          type: array
+          items: { type: number }
+        temperature_c: { type: number, nullable: true }
+        caches: { type: array, items: { type: object } }
+        source: { type: string }
+    MemoryInfo:
+      type: object
+      properties:
+        detected: { type: boolean }
+        supported: { type: boolean }
+        total_bytes: { type: integer, nullable: true }
+        used_bytes: { type: integer, nullable: true }
+        available_bytes: { type: integer, nullable: true }
+        usage_percent: { type: number, nullable: true }
+        swap_total_bytes: { type: integer, nullable: true }
+        swap_used_bytes: { type: integer, nullable: true }
+        total_human: { type: string }
+        modules: { type: array, items: { type: object } }
+        source: { type: string }
+    StorageInfo:
+      type: object
+      properties:
+        detected: { type: boolean }
+        supported: { type: boolean }
+        device_count: { type: integer }
+        total_bytes: { type: integer, nullable: true }
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              path: { type: string }
+              type: { type: string, description: "SSD, HDD, NVMe, USB / Removable, Optical, Virtual" }
+              size_bytes: { type: integer, nullable: true }
+              size_human: { type: string }
+              model: { type: string, nullable: true }
+              mounts:
+                type: array
+                items: { type: string }
+              partitions: { type: array, items: { type: object } }
+              smart_supported: { type: boolean }
+        source: { type: string }
+    SensorReading:
+      type: object
+      properties:
+        recorded_at: { type: string }
+        kind: { type: string, enum: [temperature, fan, voltage, power] }
+        chip: { type: string, nullable: true }
+        label: { type: string, nullable: true }
+        value: { type: number, nullable: true }
+        unit: { type: string, nullable: true }
+    SensorSnapshot:
+      type: object
+      properties:
+        supported: { type: boolean }
+        cpu_usage_percent: { type: number, nullable: true }
+        cpu_per_core_percent: { type: array, items: { type: number } }
+        hottest_celsius: { type: number, nullable: true }
+        hottest_label: { type: string, nullable: true }
+        temperatures: { type: array, items: { $ref: "#/components/schemas/SensorReading" } }
+        fans: { type: array, items: { $ref: "#/components/schemas/SensorReading" } }
+        network: { $ref: "#/components/schemas/NetworkRates" }
+        source: { type: string }
+    NetworkRates:
+      type: object
+      properties:
+        supported: { type: boolean }
+        rx_bps: { type: integer, nullable: true, description: "null on the first sample — no baseline yet" }
+        tx_bps: { type: integer, nullable: true }
+        rx_bytes_total: { type: integer }
+        tx_bytes_total: { type: integer }
+        source: { type: string }
+    ComponentHealth:
+      type: object
+      properties:
+        component: { type: string }
+        label: { type: string }
+        status:
+          type: string
+          enum: [ok, attention, fail, not_supported, not_tested]
+        status_label: { type: string }
+        supported: { type: boolean }
+        testable: { type: boolean }
+        summary: { type: string }
+        last_test:
+          type: object
+          nullable: true
+          properties:
+            session_id: { type: string }
+            verdict: { type: string }
+            profile: { type: string }
+            created_at: { type: string }
+            checks_passed: { type: integer }
+            checks_total: { type: integer }
+            chips:
+              type: array
+              items:
+                type: object
+                properties:
+                  key: { type: string }
+                  label: { type: string }
+                  value: { type: string }
+                  unit: { type: string, nullable: true }
+    TestSession:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        module: { type: string }
+        profile: { type: string, enum: [quick, standard, deep] }
+        status:
+          type: string
+          enum: [queued, running, paused, finished, cancelled, failed]
+        progress_percent: { type: integer }
+        current_check: { type: string, nullable: true }
+        verdict:
+          type: string
+          nullable: true
+          enum: [PASS, WARNING, FAIL, NOT_SUPPORTED, NOT_TESTED, null]
+        summary: { type: string, nullable: true }
+        created_at: { type: string }
+        started_at: { type: string, nullable: true }
+        finished_at: { type: string, nullable: true }
+    TestResult:
+      type: object
+      properties:
+        session_id: { type: string }
+        module: { type: string }
+        profile: { type: string }
+        verdict: { type: string }
+        checks_passed: { type: integer }
+        checks_total: { type: integer }
+        created_at: { type: string }
+        fingerprint: { type: string, description: "SHA-256 over canonical evidence JSON" }
+        evidence:
+          type: object
+          properties:
+            checks:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  passed: { type: boolean }
+                  detail: { type: string }
+                  severity: { type: string, enum: [warning, error, critical] }
+            metrics:
+              type: object
+              additionalProperties: true
+            errors:
+              type: array
+              items: { type: object }

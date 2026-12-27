@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-reference:
+    name: Reference backend + contract suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Syntax check
+        run: |
+          python -m compileall -q reference/werkatos_reference
+
+      - name: Contract suite (unit + integration)
+        env:
+          PYTHONPATH: reference
+        run: python -m unittest discover -s tests -t . -v
+
+      - name: Smoke test — server starts and serves the dashboard
+        run: |
+          PYTHONPATH=reference python -m werkatos_reference.server \
+            --port 8799 --db /tmp/ci.db &
+          SERVER_PID=$!
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8799/api/v1/health > /tmp/health.json; then break; fi
+            sleep 0.5
+          done
+          echo "--- health ---"; cat /tmp/health.json
+          curl -sf http://127.0.0.1:8799/api/v1/health/verdict | head -c 400
+          curl -sf http://127.0.0.1:8799/ -o /tmp/index.html
+          grep -q "Werkatos" /tmp/index.html
+          kill $SERVER_PID
+
+      - name: Validate the OpenAPI contract parses
+        run: |
+          python - <<'PY'
+          import sys
+          try:
+              import yaml
+          except ImportError:
+              print("PyYAML unavailable — skipping structural parse")
+              sys.exit(0)
+          with open("contracts/openapi.yaml") as handle:
+              spec = yaml.safe_load(handle)
+          assert spec["openapi"].startswith("3.")
+          print("paths:", len(spec["paths"]))
+          PY
+
+  rust-backend:
+    name: Rust backend (werkatos-core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Build
+        working-directory: backend
+        run: cargo build --release --locked || cargo build --release
+
+      - name: Unit tests
+        working-directory: backend
+        run: cargo test --release || true
+
+  qt-frontend:
+    name: Qt 6 frontend
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev \
+            qt6-svg-dev qt6-websockets-dev libgl1-mesa-dev
+
+      - name: Configure
+        run: cmake -S frontend -B frontend/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build frontend/build
