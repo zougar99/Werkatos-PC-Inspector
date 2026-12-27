@@ -38,77 +38,103 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// One block of report content. `kind` is `h` (heading), `p` (paragraph) or
+/// `r` (horizontal rule).
+type Block = (String, String);
+
+fn heading(blocks: &mut Vec<Block>, text: &str) {
+    blocks.push(("h".to_string(), text.to_string()));
+}
+
+fn paragraph(blocks: &mut Vec<Block>, text: String) {
+    blocks.push(("p".to_string(), text));
+}
+
+fn rule(blocks: &mut Vec<Block>) {
+    blocks.push(("r".to_string(), String::new()));
+}
+
 pub fn render_session_report(report: &Value) -> Vec<u8> {
     let session = report.get("session").cloned().unwrap_or(Value::Null);
     let evidence = report.get("evidence").cloned().unwrap_or(Value::Null);
 
-    // A plain vec of (kind, text) blocks; pushing directly avoids holding a
-    // mutable borrow inside a closure while also pushing elsewhere.
-    let mut blocks: Vec<(String, String)> = Vec::new();
+    let text = |value: &Value, key: &str| -> String {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("n/a")
+            .to_string()
+    };
 
-    blocks.push(("h".into(), "Werkatos PC Inspector".into()));
-    blocks.push((
-        "p".into(),
-        "Hardware Intelligence and Diagnostics Report".into(),
-    ));
-    blocks.push(("r".into(), String::new()));
+    let mut blocks: Vec<Block> = Vec::new();
 
-    blocks.push(("p".to_string(), format!(
-        "Session: {}",
-        session.get("id").and_then(Value::as_str).unwrap_or("n/a")
-    ));
-    blocks.push(("p".to_string(), format!(
-        "Module: {} · Profile: {}",
-        session.get("module").and_then(Value::as_str).unwrap_or("n/a"),
-        session.get("profile").and_then(Value::as_str).unwrap_or("n/a")
-    ));
-    blocks.push(("p".to_string(), format!(
-        "Verdict: {}",
-        report.get("verdict").and_then(Value::as_str).unwrap_or("NOT_TESTED")
-    ));
-    blocks.push(("p".to_string(), format!(
-        "Generated: {}",
-        report.get("generated_at").and_then(Value::as_str).unwrap_or("")
-    ));
-    blocks.push(("p".to_string(), format!(
-        "Fingerprint: {}",
-        report.get("fingerprint").and_then(Value::as_str).unwrap_or("n/a")
-    ));
-    blocks.push(("r".into(), String::new()));
+    heading(&mut blocks, "Werkatos PC Inspector");
+    paragraph(
+        &mut blocks,
+        "Hardware Intelligence and Diagnostics Report".to_string(),
+    );
+    rule(&mut blocks);
+
+    paragraph(&mut blocks, format!("Session: {}", text(&session, "id")));
+    paragraph(
+        &mut blocks,
+        format!(
+            "Module: {} · Profile: {}",
+            text(&session, "module"),
+            text(&session, "profile")
+        ),
+    );
+    paragraph(
+        &mut blocks,
+        format!("Verdict: {}", text(report, "verdict")),
+    );
+    paragraph(
+        &mut blocks,
+        format!("Generated: {}", text(report, "generated_at")),
+    );
+    paragraph(
+        &mut blocks,
+        format!("Fingerprint: {}", text(report, "fingerprint")),
+    );
+    rule(&mut blocks);
 
     if let Some(checks) = evidence.get("checks").and_then(Value::as_array) {
-        blocks.push(("h".into(), "Checks".into()));
+        heading(&mut blocks, "Checks");
         for check in checks {
-            let mark = if check.get("passed").and_then(Value::as_bool) == Some(true) { "PASS" } else { "FAIL" };
-            blocks.push(("p".to_string(), format!(
-                "[{}] {} — {}",
-                mark,
-                check.get("name").and_then(Value::as_str).unwrap_or("check"),
-                check.get("detail").and_then(Value::as_str).unwrap_or("")
-            ));
+            let passed = check.get("passed").and_then(Value::as_bool) == Some(true);
+            let mark = if passed { "PASS" } else { "FAIL" };
+            paragraph(
+                &mut blocks,
+                format!(
+                    "[{}] {} — {}",
+                    mark,
+                    text(check, "name"),
+                    text(check, "detail")
+                ),
+            );
         }
-        blocks.push(("r".into(), String::new()));
+        rule(&mut blocks);
     }
 
     if let Some(metrics) = evidence.get("metrics").and_then(Value::as_object) {
         if !metrics.is_empty() {
-            blocks.push(("h".into(), "Measurements".into()));
+            heading(&mut blocks, "Measurements");
             for (key, value) in metrics {
-                blocks.push((
-                    "p".to_string(),
+                paragraph(
+                    &mut blocks,
                     format!("{}: {}", key.replace('_', " "), value),
-                ));
+                );
             }
-            blocks.push(("r".into(), String::new()));
+            rule(&mut blocks);
         }
     }
 
-    blocks.push((
-        "p".into(),
-        "Verdicts are evidence-based: a component reported OK has passed a real test. \
-         Detection alone is never treated as a health result."
-            .into(),
-    ));
+    paragraph(
+        &mut blocks,
+        "Verdicts are evidence-based: a component reported OK has passed a real \
+         test. Detection alone is never treated as a health result."
+            .to_string(),
+    );
 
     build_pdf(&blocks)
 }
