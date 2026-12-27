@@ -42,31 +42,35 @@ pub fn render_session_report(report: &Value) -> Vec<u8> {
     let session = report.get("session").cloned().unwrap_or(Value::Null);
     let evidence = report.get("evidence").cloned().unwrap_or(Value::Null);
 
+    // A plain vec of (kind, text) blocks; pushing directly avoids holding a
+    // mutable borrow inside a closure while also pushing elsewhere.
     let mut blocks: Vec<(String, String)> = Vec::new();
-    let mut push_paragraph = |text: &str| blocks.push(("p".to_string(), text.to_string()));
 
     blocks.push(("h".into(), "Werkatos PC Inspector".into()));
-    push_paragraph("Hardware Intelligence and Diagnostics Report");
+    blocks.push((
+        "p".into(),
+        "Hardware Intelligence and Diagnostics Report".into(),
+    ));
     blocks.push(("r".into(), String::new()));
 
-    push_paragraph(&format!(
+    blocks.push(("p".to_string(), format!(
         "Session: {}",
         session.get("id").and_then(Value::as_str).unwrap_or("n/a")
     ));
-    push_paragraph(&format!(
+    blocks.push(("p".to_string(), format!(
         "Module: {} · Profile: {}",
         session.get("module").and_then(Value::as_str).unwrap_or("n/a"),
         session.get("profile").and_then(Value::as_str).unwrap_or("n/a")
     ));
-    push_paragraph(&format!(
+    blocks.push(("p".to_string(), format!(
         "Verdict: {}",
         report.get("verdict").and_then(Value::as_str).unwrap_or("NOT_TESTED")
     ));
-    push_paragraph(&format!(
+    blocks.push(("p".to_string(), format!(
         "Generated: {}",
         report.get("generated_at").and_then(Value::as_str).unwrap_or("")
     ));
-    push_paragraph(&format!(
+    blocks.push(("p".to_string(), format!(
         "Fingerprint: {}",
         report.get("fingerprint").and_then(Value::as_str).unwrap_or("n/a")
     ));
@@ -76,7 +80,7 @@ pub fn render_session_report(report: &Value) -> Vec<u8> {
         blocks.push(("h".into(), "Checks".into()));
         for check in checks {
             let mark = if check.get("passed").and_then(Value::as_bool) == Some(true) { "PASS" } else { "FAIL" };
-            push_paragraph(&format!(
+            blocks.push(("p".to_string(), format!(
                 "[{}] {} — {}",
                 mark,
                 check.get("name").and_then(Value::as_str).unwrap_or("check"),
@@ -90,16 +94,21 @@ pub fn render_session_report(report: &Value) -> Vec<u8> {
         if !metrics.is_empty() {
             blocks.push(("h".into(), "Measurements".into()));
             for (key, value) in metrics {
-                push_paragraph(&format!("{}: {}", key.replace('_', " "), value));
+                blocks.push((
+                    "p".to_string(),
+                    format!("{}: {}", key.replace('_', " "), value),
+                ));
             }
             blocks.push(("r".into(), String::new()));
         }
     }
 
-    push_paragraph(
+    blocks.push((
+        "p".into(),
         "Verdicts are evidence-based: a component reported OK has passed a real test. \
-         Detection alone is never treated as a health result.",
-    );
+         Detection alone is never treated as a health result."
+            .into(),
+    ));
 
     build_pdf(&blocks)
 }

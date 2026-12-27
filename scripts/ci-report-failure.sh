@@ -14,14 +14,24 @@ if [ -z "${PR}" ]; then
   PR=$(gh pr list --head "${GITHUB_REF_NAME:-}" --json number --jq '.[0].number' 2>/dev/null || true)
 fi
 
-# Strip ANSI colour codes so the comment is readable.
+# Strip ANSI colour codes, then keep the lines that actually describe a problem
+# (compiler errors, failing commands, fatal errors) with a little context. Falls
+# back to the log tail when nothing matches, so a report is never empty.
 clean() {
-  sed 's/\x1b\[[0-9;]*m//g' | tail -n 90
+  local filtered
+  filtered=$(sed 's/\x1b\[[0-9;]*m//g' < "${LOG}" \
+    | grep -E -A 4 "^(error(\[|:)|warning: unused|FAILED:|CMake Error|CMake Warning|fatal error|-- |ninja: build stopped)" \
+    | head -n 120)
+  if [ -n "${filtered}" ]; then
+    printf '%s\n' "${filtered}"
+  else
+    sed 's/\x1b\[[0-9;]*m//g' < "${LOG}" | tail -n 60
+  fi
 }
 
 if [ -z "${PR}" ] || [ "${PR}" = "null" ]; then
   echo "No pull request found; printing the excerpt instead."
-  clean < "${LOG}"
+  clean
   exit 0
 fi
 
@@ -29,7 +39,7 @@ fi
   echo "### ❌ ${TITLE} failed"
   echo
   echo '```'
-  clean < "${LOG}" || true
+  clean || true
   echo '```'
 } > /tmp/ci-comment.md
 
