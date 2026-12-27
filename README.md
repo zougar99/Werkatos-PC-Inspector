@@ -101,6 +101,10 @@ Working today:
 - **PCIe link health**: negotiated width and generation per device, plus AER
   error counters. A width downgrade is flagged; a speed downshift is reported as
   information because dynamic link speed is a legitimate idle state.
+- **One-click full diagnostic**: `POST /tests/suite` queues every testable module
+  in one request and returns the untestable ones with their reason, so the verdict
+  goes from "Not Fully Tested" to a real answer without the UI guessing which
+  modules exist. The verdict also carries a server-computed `next_action`.
 - **Change detection**: structural diff between stored snapshots — volatile keys
   excluded, list entries matched by identity, both sides shown.
 - **Advisor**: deterministic rules over measured values, each with an evidence

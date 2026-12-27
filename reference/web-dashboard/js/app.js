@@ -315,6 +315,9 @@
           "<span>" + esc(verdict.headline) + "</span>" +
         "</div>" +
         '<p class="verdict-detail">' + esc(verdict.detail) + "</p>" +
+        (verdict.next_action
+          ? '<p class="verdict-next">' + icon("info") + esc(verdict.next_action) + "</p>"
+          : "") +
         '<div class="verdict-counts">' +
           chip("Verified", counts.ok || 0) + chip("Attention", counts.attention || 0) +
           chip("Failed", counts.fail || 0) + chip("Untested", counts.not_tested || 0) +
@@ -322,8 +325,8 @@
         "</div>" +
         '<div class="verdict-actions">' +
           (missing.length
-            ? '<button class="btn btn-primary" id="btn-run-missing">' + icon("play") + "Run " + missing.length + " missing test" + (missing.length > 1 ? "s" : "") + "</button>"
-            : '<button class="btn btn-ghost" id="btn-run-all">' + icon("play") + "Re-run full standard sweep</button>") +
+            ? '<button class="btn btn-primary" id="btn-run-missing">' + icon("play") + "Run full diagnostic (" + missing.length + " left)</button>"
+            : '<button class="btn btn-ghost" id="btn-run-all">' + icon("play") + "Re-run full diagnostic</button>") +
           '<button class="btn btn-ghost" id="btn-download-report">' + icon("download") + "Download health report</button>" +
         "</div>" +
       "</div>" +
@@ -1102,6 +1105,75 @@
   }
 
   /* --------------------------------------------------------------- actions */
+  /* --------------------------------------------------------------- suites */
+  // The suite lives on the backend. The dashboard used to decide which modules
+  // were runnable from `state.modules`, which was only loaded on the Diagnostics
+  // page — so the button on the Overview did nothing and the verdict stayed
+  // "Not Fully Tested" forever. The server now owns that answer.
+  async function runSuite(options) {
+    const config = options || {};
+    const profile = config.profile || "standard";
+    const onlyMissing = config.onlyMissing === true;
+
+    try {
+      const suite = await api("/tests/suite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: profile, only_missing: onlyMissing, options: {} }),
+      });
+
+      if (!suite.queued_count) {
+        const skipped = (suite.skipped || []).slice(0, 2)
+          .map((entry) => entry.module + ": " + entry.reason).join(" · ");
+        toast("info", "Nothing to queue", skipped || suite.message);
+        return suite;
+      }
+
+      toast("info", suite.queued_count + " test(s) queued",
+        "They run one at a time; the verdict updates when the queue is empty.");
+      state.suite = suite;
+      pollSuite(suite);
+      return suite;
+    } catch (error) {
+      toast("error", "Could not start the diagnostic", error.message);
+      return null;
+    }
+  }
+
+  function pollSuite(suite) {
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      try {
+        const tests = (await api("/tests?limit=40")).tests || [];
+        const ids = new Set((suite.queued || []).map((entry) => entry.session_id));
+        const done = tests.filter((test) => ids.has(test.id) &&
+          (test.status === "finished" || test.status === "cancelled" || test.status === "failed"));
+        const running = tests.find((test) => ids.has(test.id) && test.status === "running");
+
+        if (state.route === "overview" || state.route === "diagnostics") {
+          state.activeTest = running || null;
+        }
+
+        if (done.length >= ids.size) {
+          clearInterval(timer);
+          state.activeTest = null;
+          await refresh(true);
+          const verdict = state.verdict || {};
+          toast("info", "Diagnostic finished", (verdict.headline || "Verdict updated") + " — " +
+            (verdict.next_action || ""));
+          return;
+        }
+
+        if (Date.now() - started > 15 * 60 * 1000) {
+          clearInterval(timer);
+        }
+      } catch (error) {
+        clearInterval(timer);
+      }
+    }, 1500);
+  }
+
+  /* Kept for the Diagnostics page, which needs the module catalogue locally. */
   function standardModules() {
     const seen = new Set();
     return (state.modules || [])
@@ -1111,19 +1183,13 @@
   }
 
   async function runMissingTests() {
-    const missing = (state.verdict.components || [])
-      .filter((component) => component.status === "not_tested")
-      .map((component) => component.component);
-    const runnable = missing.filter((name) => (state.modules || []).some((m) => m.module === name && m.supported));
-    if (!runnable.length) {
-      toast("info", "Nothing runnable", "The untested components on this machine have no testable adapter.");
-      return;
-    }
-    await runSweep(runnable);
+    const missing = ((state.verdict || {}).untested_components || []).length;
+    return runSuite({ profile: "standard", onlyMissing: missing > 0 });
   }
 
   async function runSweep(modules) {
-    if (!modules.length) { toast("info", "Nothing to run", "No supported module to test."); return; }
+    // Kept for callers that pass an explicit list; the suite is the default.
+    if (!modules || !modules.length) return runSuite({ profile: "standard" });
     toast("info", "Queueing tests", modules.length + " standard test(s) queued — they run one at a time.");
     for (const module of modules) {
       try {

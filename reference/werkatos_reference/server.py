@@ -469,6 +469,26 @@ class WerkatosHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if method == "POST" and route == "/tests/suite":
+            body = self._read_json()
+            profile = body.get("profile", "standard")
+            options = body.get("options") or {}
+            only_missing = bool(body.get("only_missing", False))
+
+            tested: List[str] = []
+            if only_missing:
+                tested = list(svc.db.latest_results_by_module().keys())
+
+            suite = svc.orchestrator.start_suite(
+                profile=profile,
+                options=options if isinstance(options, dict) else {},
+                only_missing=only_missing,
+                tested=tested,
+            )
+            suite["queued_at"] = utc_now()
+            self._send_json(suite, status=202)
+            return
+
         if method == "POST" and route == "/tests":
             body = self._read_json()
             module = body.get("module")

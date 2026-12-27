@@ -130,6 +130,60 @@ class Phase2ApiTests(unittest.TestCase):
             time.sleep(0.3)
         self.fail("test did not finish")
 
+    # -- full diagnostic suite --------------------------------------------
+    def test_suite_endpoint_queues_everything_testable(self):
+        suite = self.post("/api/v1/tests/suite", {"profile": "quick"})
+
+        self.assertIn("queued_count", suite)
+        self.assertIn("skipped", suite)
+        self.assertEqual(len(suite["queued"]), suite["queued_count"])
+        for entry in suite["skipped"]:
+            self.assertTrue(entry["reason"])
+        self.assertIn("queued", suite["message"])
+
+    def test_suite_rejects_deep_without_consent(self):
+        with self.assertRaises(urllib.error.HTTPError) as context:
+            self.post("/api/v1/tests/suite", {"profile": "deep"})
+        self.assertEqual(context.exception.code, 400)
+        body = json.loads(context.exception.read())
+        self.assertEqual(body["error"]["code"], "SAFETY_POLICY")
+
+    def test_full_diagnostic_settles_the_verdict(self):
+        """The reported bug: the verdict stayed "Not Fully Tested" forever.
+
+        One request must be enough to take the machine from "no evidence" to a
+        definitive state, without the client knowing which modules exist.
+        """
+        suite = self.post("/api/v1/tests/suite", {"profile": "quick"})
+        if not suite["queued_count"]:
+            self.skipTest("no testable module on this machine")
+
+        ids = {entry["session_id"] for entry in suite["queued"]}
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            tests = self.get("/api/v1/tests?limit=40")["tests"]
+            done = {
+                test["id"] for test in tests
+                if test["id"] in ids and test["status"] in ("finished", "cancelled", "failed")
+            }
+            if done == ids:
+                break
+            time.sleep(0.4)
+        else:
+            self.fail("the suite did not finish in time")
+
+        verdict = self.get("/api/v1/health/verdict")
+        self.assertEqual(verdict["counts"]["not_tested"], 0)
+        self.assertNotEqual(verdict["state"], "not_fully_tested")
+        self.assertEqual(verdict["coverage_percent"], 100.0)
+        self.assertEqual(verdict["untested_components"], [])
+        self.assertIn("next_action", verdict)
+
+    def test_verdict_explains_what_to_do_next(self):
+        verdict = self.get("/api/v1/health/verdict")
+        self.assertIn("next_action", verdict)
+        self.assertTrue(verdict["next_action"])
+
     # -- html report -------------------------------------------------------
     def test_html_report_is_self_contained(self):
         session = self.post("/api/v1/tests", {"module": "system", "profile": "quick"})

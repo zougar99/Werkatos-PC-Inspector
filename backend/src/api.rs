@@ -70,6 +70,7 @@ pub fn router(state: Shared) -> Router {
         .route("/advice", get(advice_report))
         .route("/diagnostics/modules", get(modules))
         .route("/tests", get(list_tests).post(start_test))
+        .route("/tests/suite", post(start_suite))
         .route("/tests/:id", get(get_test))
         .route("/tests/:id/stop", post(stop_test))
         .route("/reports", get(list_reports))
@@ -320,6 +321,158 @@ async fn start_test(State(state): State<Shared>, Json(payload): Json<Value>) -> 
             "status": "queued",
             "progress_percent": 0,
             "created_at": utc_now(),
+        })),
+    )
+        .into_response()
+}
+
+
+/// Queue every testable module in one request.
+///
+/// The client used to have to know which modules were supported, which meant a
+/// dashboard page that had not loaded the catalogue could queue nothing at all.
+/// The backend owns the inventory, so the backend decides.
+async fn start_suite(State(state): State<Shared>, Json(payload): Json<Value>) -> Response {
+    let profile = payload
+        .get("profile")
+        .and_then(Value::as_str)
+        .unwrap_or("standard")
+        .to_string();
+    let only_missing = payload
+        .get("only_missing")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let options = payload.get("options").cloned().unwrap_or(json!({}));
+
+    if !orchestrator::PROFILES.contains(&profile.as_str()) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "SAFETY_POLICY",
+            &format!("Unknown profile '{}'. Expected one of quick, standard, deep.", profile),
+        );
+    }
+
+    let inventory = enriched_inventory(&state);
+    let already_tested = state.db.latest_results_by_module();
+    let mut queued: Vec<Value> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut testable = 0usize;
+    // Safety refusals must not be silently downgraded to "skipped": a suite that
+    // asked for a deep run without consent is refused, exactly like POST /tests.
+    let mut refusal: Option<String> = None;
+
+    for module in orchestrator::MODULES.iter().copied() {
+        // `system` is a composite: its evidence is the per-component tests, so it
+        // is never queued as a suite member.
+        if module == "system" {
+            skipped.push(json!({
+                "module": module,
+                "reason": "Composite module — its evidence is the per-component tests.",
+                "composite": true,
+            }));
+            continue;
+        }
+
+        let component = inventory.get(module).cloned().unwrap_or(Value::Null);
+        if component.get("supported").and_then(Value::as_bool) != Some(true) {
+            skipped.push(json!({
+                "module": module,
+                "reason": component.get("reason").and_then(Value::as_str)
+                    .unwrap_or("No telemetry is available for this component on this machine."),
+            }));
+            continue;
+        }
+        testable += 1;
+        if only_missing && already_tested.contains_key(module) {
+            skipped.push(json!({ "module": module, "reason": "Already has test evidence." }));
+            continue;
+        }
+
+        let request = json!({
+            "module": module,
+            "profile": profile,
+            "options": options,
+        });
+        let policy = SafetyPolicy::from_payload(&request);
+        if let Err(message) = policy.validate(&state.hardware) {
+            if refusal.is_none() {
+                refusal = Some(message.clone());
+            }
+            skipped.push(json!({ "module": module, "reason": message }));
+            continue;
+        }
+
+        let session_id = uuid_like();
+        if let Err(message) = state.db.create_session(
+            &session_id,
+            &policy.module,
+            &policy.profile,
+            policy.duration_seconds,
+        ) {
+            skipped.push(json!({ "module": module, "reason": message }));
+            continue;
+        }
+
+        {
+            let mut running = match state.running.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            running.insert(session_id.clone());
+        }
+
+        let state_clone = Arc::clone(&state);
+        let id = session_id.clone();
+        let module_name = policy.module.clone();
+        let profile_name = policy.profile.clone();
+        let duration = policy.duration_seconds;
+        std::thread::spawn(move || {
+            orchestrator::execute(
+                Arc::clone(&state_clone.db),
+                Arc::clone(&state_clone.hardware),
+                Arc::clone(&state_clone.sensors),
+                id.clone(),
+                module_name,
+                profile_name,
+                duration,
+            );
+            if let Ok(mut running) = state_clone.running.lock() {
+                running.remove(&id);
+            }
+        });
+
+        queued.push(json!({ "module": module, "session_id": session_id }));
+    }
+
+    let queued_count = queued.len();
+    let skipped_count = skipped.len();
+
+    if queued_count == 0 {
+        if let Some(message) = refusal {
+            return error(StatusCode::BAD_REQUEST, "SAFETY_POLICY", &message);
+        }
+    }
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "profile": profile,
+            "queued": queued,
+            "queued_count": queued_count,
+            "skipped": skipped,
+            "skipped_count": skipped_count,
+            "only_missing": only_missing,
+            "queued_at": utc_now(),
+            "message": {
+                if queued_count > 0 {
+                    format!("{} test(s) queued, {} module(s) skipped.", queued_count, skipped_count)
+                } else if only_missing && testable > 0 {
+                    "Nothing to queue: every testable module already has test evidence.".to_string()
+                } else {
+                    "Nothing to queue: no module on this machine is testable with this profile."
+                        .to_string()
+                }
+            },
         })),
     )
         .into_response()

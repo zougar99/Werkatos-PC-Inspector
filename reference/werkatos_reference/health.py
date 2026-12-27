@@ -279,10 +279,31 @@ class HealthEngine:
             headline = "No Problems Detected"
             detail = "Every testable component passed a real test."
 
+        # What the user should press next, computed here so every frontend shows
+        # the same instruction instead of inventing its own.
+        if fails:
+            next_action = "Open Tests & Reports and read the failing checks for %s." % ", ".join(
+                COMPONENT_LABELS.get(c, c) for c in fails
+            )
+        elif untested:
+            next_action = "Run the full diagnostic to collect evidence for %d component(s): %s." % (
+                len(untested),
+                ", ".join(COMPONENT_LABELS.get(c, c) for c in untested),
+            )
+        elif attentions:
+            next_action = "Review the attention items: %s." % ", ".join(
+                COMPONENT_LABELS.get(c, c) for c in attentions
+            )
+        else:
+            next_action = "Nothing to do: every testable component passed a real test."
+
         return {
             "state": state,
             "headline": headline,
             "detail": detail,
+            "next_action": next_action,
+            "untested_components": untested,
+            "attention_components": attentions,
             "coverage_percent": coverage,
             "verified_count": len(verified),
             "testable_count": len(testable),

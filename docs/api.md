@@ -35,6 +35,7 @@ Optional bearer token: `--token <value>` (or `WERKATOS_TOKEN`).
 | GET | `/health/verdict` | Evidence-based verdict |
 | GET | `/tests` | Sessions and stored results |
 | POST | `/tests` | Start a test (`202`) or `400 SAFETY_POLICY` |
+| POST | `/tests/suite` | Queue every testable module in one request (`202`) |
 | GET | `/tests/{id}` | Status and progress |
 | POST | `/tests/{id}/(stop\|pause\|resume)` | Lifecycle control |
 | GET | `/reports` | Report index |
@@ -68,6 +69,43 @@ curl -s http://127.0.0.1:8765/api/v1/tests \
 { "id": "6f1c…", "module": "memory", "profile": "standard",
   "status": "queued", "progress_percent": 0 }
 ```
+
+## Running the whole diagnostic
+
+One request is enough to turn "no evidence yet" into a definitive verdict:
+
+```bash
+curl -s http://127.0.0.1:8765/api/v1/tests/suite \
+  -H 'Content-Type: application/json' \
+  -d '{"profile":"standard","only_missing":true}'
+```
+
+```json
+{
+  "profile": "standard",
+  "queued": [{ "module": "cpu", "session_id": "c14a…" }],
+  "queued_count": 1,
+  "skipped": [
+    { "module": "memory", "reason": "Already has test evidence." },
+    { "module": "gpu",    "reason": "No PCI or DRM interface on this machine." }
+  ],
+  "skipped_count": 2,
+  "only_missing": true,
+  "message": "1 test(s) queued, 2 module(s) skipped."
+}
+```
+
+Why the backend owns this decision: the client used to infer what was runnable
+from a module catalogue it had only loaded on one page, so the Overview's button
+could queue nothing and the verdict stayed `not_fully_tested` forever. Modules the
+machine cannot measure are now returned as `skipped` **with a reason** rather
+than queued into a test that could only fail. Every module in the suite still
+passes the single-test safety policy, so `deep` without `allow_stress` is refused
+with `400 SAFETY_POLICY` exactly as before.
+
+The verdict carries `next_action` (one sentence, computed server-side),
+`untested_components` and `attention_components`, so every frontend can point at
+the same next step instead of inventing one.
 
 Deep profiles additionally require `"allow_stress": true` and accept
 `"duration_seconds"` up to the cap; without consent the request is refused with

@@ -129,8 +129,13 @@ Window {
                     theme: theme
                     overview: api.overview
                     verdict: api.verdict
+                    suiteBusy: api.suiteBusy
                     onRunTest: function (module, profile, allowStress, duration) {
                         api.startTest(module, profile, allowStress, duration)
+                    }
+                    onRunSuite: {
+                        api.runSuite("standard", false)
+                        api.refresh()
                     }
                 }
             }

@@ -43,6 +43,13 @@ THERMAL_ABORT_C = 95.0
 MIN_BATTERY_FOR_STRESS = 15
 # Package power that moves more than this between idle samples usually means a
 # power or thermal limit is oscillating rather than a genuine workload change.
+# `system` is a composite: its checks (OS, kernel, uptime, load) are reported by
+# the per-component tests, so it is never queued as a suite member. Saying so is
+# more honest than an unexplained skip.
+COMPOSITE_MODULES = {
+    "system": "Composite module — its evidence is the per-component tests.",
+}
+
 POWER_IDLE_SPREAD_WARNING_W = 15.0
 
 CheckResult = Tuple[str, bool, str, str]  # (name, passed, detail, severity)
@@ -94,6 +101,18 @@ class TestOrchestrator:
             return
         self._worker = threading.Thread(target=self._run_loop, name="werkatos-orchestrator", daemon=True)
         self._worker.start()
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """Stop the worker after the run in progress.
+
+        A shutdown must never abort a test halfway: the queue is drained by the
+        sentinel, and callers wait for the thread so no work outlives the process
+        (or, in tests, the database handle).
+        """
+        if not (self._worker and self._worker.is_alive()):
+            return
+        self._queue.put(None)
+        self._worker.join(timeout)
 
     def _run_loop(self) -> None:
         while True:
@@ -161,6 +180,101 @@ class TestOrchestrator:
                 }
             )
         return catalogue
+
+    # -- suite -------------------------------------------------------------
+    def start_suite(
+        self,
+        profile: str = "standard",
+        options: Optional[Dict[str, Any]] = None,
+        only_missing: bool = False,
+        tested: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Queue every testable module in one request.
+
+        The UI used to have to know which modules were supported and which had
+        already been tested. That knowledge belongs here: the orchestrator owns
+        the inventory and the evidence, so it can answer "what still needs a
+        real test?" without asking the frontend to reconstruct anything.
+
+        Modules this machine cannot measure are skipped with their reason — they
+        never become a queued test that could only return NOT_SUPPORTED.
+        """
+        if profile not in PROFILES:
+            raise SafetyError(
+                "Unknown profile %r. Expected one of %s." % (profile, ", ".join(PROFILES))
+            )
+
+        options = options or {}
+        already = set(tested or [])
+        inventory = self.detector.inventory()
+
+        queued: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, Any]] = []
+        testable = 0
+        candidates: List[str] = []
+
+        for module in self.available_modules():
+            if module in COMPOSITE_MODULES and not (inventory.get(module) or {}).get("supported"):
+                skipped.append(
+                    {
+                        "module": module,
+                        "reason": COMPOSITE_MODULES[module],
+                        "composite": True,
+                    }
+                )
+                continue
+
+            component = inventory.get(module) or {}
+            if not component.get("supported"):
+                skipped.append(
+                    {
+                        "module": module,
+                        "reason": component.get("reason")
+                        or "No %s telemetry is available on this machine."
+                        % module.replace("_", " "),
+                    }
+                )
+                continue
+            testable += 1
+            if only_missing and module in already:
+                skipped.append({"module": module, "reason": "Already has test evidence."})
+                continue
+
+            # validate() enforces the same safety policy as a single request, so a
+            # suite can never smuggle in a deep run without consent. It runs for
+            # every candidate first: a refusal must not leave half a diagnostic
+            # queued behind it.
+            self.validate(module, profile, dict(options))
+            candidates.append(module)
+
+        for module in candidates:
+            session = self.start(module, profile, dict(options))
+            queued.append({"module": module, "session_id": session["id"]})
+
+        return {
+            "profile": profile,
+            "queued": queued,
+            "queued_count": len(queued),
+            "skipped": skipped,
+            "skipped_count": len(skipped),
+            "only_missing": bool(only_missing),
+            "message": self._suite_message(queued, skipped, only_missing, testable),
+        }
+
+    @staticmethod
+    def _suite_message(
+        queued: List[Dict[str, Any]],
+        skipped: List[Dict[str, Any]],
+        only_missing: bool,
+        testable: int,
+    ) -> str:
+        if queued:
+            return "%d test(s) queued, %d module(s) skipped." % (len(queued), len(skipped))
+        if only_missing and testable:
+            # Every module this machine can measure already has evidence; the
+            # remaining skips are hardware the machine does not report.
+            return "Nothing to queue: every testable module already has test evidence."
+        return "Nothing to queue: no module on this machine is testable with this profile."
 
     # -- public API --------------------------------------------------------
     def start(self, module: str, profile: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

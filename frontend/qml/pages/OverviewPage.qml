@@ -11,7 +11,10 @@ Flickable {
     property var overview: ({})
     property var verdict: ({})
 
+    property bool suiteBusy: false
+
     signal runTest(string module, string profile, bool allowStress, int duration)
+    signal runSuite()
 
     contentWidth: width
     contentHeight: contentColumn.height + 48
@@ -33,6 +36,8 @@ Flickable {
             Layout.fillWidth: true
             theme: root.theme
             verdict: root.verdict
+            busy: root.suiteBusy
+            onRunAll: root.runSuite()
         }
 
         // ---- live metrics ------------------------------------------------

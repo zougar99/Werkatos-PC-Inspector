@@ -28,6 +28,7 @@ class ApiClient : public QObject
     Q_PROPERTY(QVariantMap power READ power NOTIFY powerChanged)
     Q_PROPERTY(QVariantMap pcie READ pcie NOTIFY pcieChanged)
     Q_PROPERTY(QString version READ version NOTIFY versionChanged)
+    Q_PROPERTY(bool suiteBusy READ suiteBusy NOTIFY suiteBusyChanged)
 
 public:
     explicit ApiClient(QObject *parent = nullptr);
@@ -40,6 +41,7 @@ public:
     QVariantMap power() const { return m_power; }
     QVariantMap pcie() const { return m_pcie; }
     QString version() const { return m_version; }
+    bool suiteBusy() const { return m_suiteBusy; }
 
     void setBaseUrl(const QString &url) { m_baseUrl = url; }
 
@@ -50,6 +52,10 @@ public:
     Q_INVOKABLE void measurePower();
     Q_INVOKABLE void startTest(const QString &module, const QString &profile,
                                bool allowStress, int durationSeconds);
+    // One request for the whole diagnostic. The backend decides what is
+    // testable, so the UI never guesses (and never queues nothing).
+    Q_INVOKABLE void runSuite(const QString &profile = QStringLiteral("standard"),
+                              bool onlyMissing = false);
 
 signals:
     void connectedChanged();
@@ -61,6 +67,8 @@ signals:
     void pcieChanged();
     void versionChanged();
     void testAccepted(const QString &sessionId, const QString &module);
+    void suiteQueued(int queuedCount, int skippedCount, const QString &message);
+    void suiteBusyChanged();
     void requestFailed(const QString &message);
 
 private:
@@ -68,6 +76,7 @@ private:
     void post(const QString &path, const QJsonObject &body,
               std::function<void(const QJsonObject &)> handler);
     void setConnected(bool connected, const QString &status);
+    void setSuiteBusy(bool busy);
 
     QNetworkAccessManager *m_network = nullptr;
     QString m_baseUrl = QStringLiteral("http://127.0.0.1:8765/api/v1");
@@ -79,4 +88,5 @@ private:
     QVariantMap m_power;
     QVariantMap m_pcie;
     bool m_connected = false;
+    bool m_suiteBusy = false;
 };

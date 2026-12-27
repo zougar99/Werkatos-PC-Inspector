@@ -187,6 +187,21 @@ pub fn verdict(inventory: &Value, results: &HashMap<String, Value>) -> Value {
     let untested = count("not_tested");
     let not_supported = count("not_supported");
 
+    let untested_names: Vec<String> = components
+        .iter()
+        .filter(|component| component.get("status").and_then(Value::as_str) == Some("not_tested"))
+        .filter_map(|component| {
+            component.get("label").and_then(Value::as_str).map(|label| label.to_string())
+        })
+        .collect();
+    let attention_names: Vec<String> = components
+        .iter()
+        .filter(|component| component.get("status").and_then(Value::as_str) == Some("attention"))
+        .filter_map(|component| {
+            component.get("label").and_then(Value::as_str).map(|label| label.to_string())
+        })
+        .collect();
+
     let (state, headline, detail) = if fails > 0 {
         (
             "problem_found",
@@ -203,7 +218,11 @@ pub fn verdict(inventory: &Value, results: &HashMap<String, Value>) -> Value {
         (
             "not_fully_tested",
             "Not Fully Tested",
-            format!("{} testable component(s) have no test evidence yet.", untested),
+            format!(
+                "{} component(s) have no test evidence yet: {}.",
+                untested,
+                untested_names.join(", ")
+            ),
         )
     } else {
         (
@@ -219,10 +238,32 @@ pub fn verdict(inventory: &Value, results: &HashMap<String, Value>) -> Value {
         ((verified.len() as f64 / testable.len() as f64) * 1000.0).round() / 10.0
     };
 
+    // The next action is computed here so every frontend shows the same
+    // instruction instead of inventing its own.
+    let next_action = if fails > 0 {
+        "Open Tests & Reports and read the failing checks.".to_string()
+    } else if !untested_names.is_empty() {
+        format!(
+            "Run the full diagnostic to collect evidence for {} component(s): {}.",
+            untested_names.len(),
+            untested_names.join(", ")
+        )
+    } else if !attention_names.is_empty() {
+        format!("Review the attention items: {}.", attention_names.join(", "))
+    } else {
+        "Nothing to do: every testable component passed a real test.".to_string()
+    };
+
     json!({
         "state": state,
         "headline": headline,
         "detail": detail,
+        "next_action": next_action,
+        "untested_components": components
+            .iter()
+            .filter(|component| component.get("status").and_then(Value::as_str) == Some("not_tested"))
+            .filter_map(|component| component.get("component").cloned())
+            .collect::<Vec<_>>(),
         "coverage_percent": coverage,
         "verified_count": verified.len(),
         "testable_count": testable.len(),

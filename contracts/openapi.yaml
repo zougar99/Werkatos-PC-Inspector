@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Werkatos PC Inspector — Local API
-  version: 0.2.0-phase2
+  version: 0.2.1-phase2
   description: |
     The local-only contract between the Werkatos frontend (Qt 6 / QML) and the
     backend core (Rust / Axum; `reference/` is the executable Python mirror used
@@ -375,6 +375,17 @@ paths:
                   state: { $ref: "#/components/schemas/VerdictState" }
                   headline: { type: string }
                   detail: { type: string }
+                  next_action:
+                    type: string
+                    description: One sentence telling the user what to do next, computed server-side.
+                  untested_components:
+                    type: array
+                    items: { type: string }
+                    description: Components that are supported but carry no test evidence yet.
+                  attention_components:
+                    type: array
+                    items: { type: string }
+                    description: Components whose last test passed with warnings.
                   coverage_percent: { type: number }
                   verified_count: { type: integer }
                   testable_count: { type: integer }
@@ -447,6 +458,35 @@ paths:
               schema: { $ref: "#/components/schemas/TestSession" }
         "400":
           $ref: "#/components/responses/Error"
+
+  /tests/suite:
+    post:
+      tags: [diagnostics]
+      summary: Queue every testable module in one request
+      description: |
+        The backend decides what is testable: modules this machine cannot measure
+        are returned in `skipped` with their `reason` instead of being queued, and
+        no safety check is bypassed — every module in the suite is validated by the
+        same policy as `POST /tests` (`deep` still requires `allow_stress`).
+
+        Use `only_missing: true` to queue only the modules that have no stored
+        evidence yet, which is what the dashboard's "Run full diagnostic" button
+        sends after a verdict of `not_fully_tested`. When everything testable is
+        already covered, the suite answers `202` with `queued_count: 0` and the
+        message "every testable module already has test evidence" rather than an
+        error: "nothing left to do" is a valid answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SuiteRequest" }
+      responses:
+        "202":
+          description: Suite accepted; the queued sessions run one at a time
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuiteResponse" }
+        "400": { $ref: "#/components/responses/Error" }
 
   /tests/{id}:
     get:
@@ -1022,6 +1062,53 @@ components:
                   label: { type: string }
                   value: { type: string }
                   unit: { type: string, nullable: true }
+    SuiteRequest:
+      type: object
+      properties:
+        profile:
+          type: string
+          enum: [quick, standard, deep]
+          default: standard
+        only_missing:
+          type: boolean
+          default: false
+          description: Queue only modules with no stored test evidence.
+        options:
+          type: object
+          additionalProperties: true
+
+    SuiteResponse:
+      type: object
+      required: [profile, queued, queued_count, skipped, skipped_count, only_missing, message]
+      properties:
+        profile: { type: string }
+        queued:
+          type: array
+          items:
+            type: object
+            required: [module, session_id]
+            properties:
+              module: { type: string }
+              session_id: { type: string, format: uuid }
+        queued_count: { type: integer }
+        skipped:
+          type: array
+          items:
+            type: object
+            required: [module, reason]
+            properties:
+              module: { type: string }
+              reason: { type: string }
+              composite:
+                type: boolean
+                description: |
+                  Present on `system`: a composite module whose evidence is the
+                  per-component tests, so it is never queued as a suite member.
+        skipped_count: { type: integer }
+        only_missing: { type: boolean }
+        queued_at: { type: string }
+        message: { type: string }
+
     TestSession:
       type: object
       properties:

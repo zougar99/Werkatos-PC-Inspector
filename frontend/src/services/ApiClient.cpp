@@ -72,6 +72,7 @@ void ApiClient::get(const QString &path, std::function<void(const QJsonObject &)
 void ApiClient::post(const QString &path, const QJsonObject &body,
                      std::function<void(const QJsonObject &)> handler)
 {
+    const bool wasSuite = path.endsWith(QStringLiteral("/tests/suite"));
     QNetworkRequest request(QUrl(m_baseUrl + path));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     auto *reply = m_network->post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
@@ -92,6 +93,9 @@ void ApiClient::post(const QString &path, const QJsonObject &body,
                 if (!error.value("message").toString().isEmpty()) {
                     message = error.value("message").toString();
                 }
+            }
+            if (wasSuite) {
+                setSuiteBusy(false);
             }
             emit requestFailed(message);
             return;
@@ -171,6 +175,34 @@ void ApiClient::refreshVerdict()
             m_version = version;
             emit versionChanged();
         }
+    });
+}
+
+void ApiClient::setSuiteBusy(bool busy)
+{
+    if (m_suiteBusy == busy) {
+        return;
+    }
+    m_suiteBusy = busy;
+    emit suiteBusyChanged();
+}
+
+void ApiClient::runSuite(const QString &profile, bool onlyMissing)
+{
+    setSuiteBusy(true);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("profile"), profile);
+    body.insert(QStringLiteral("only_missing"), onlyMissing);
+    body.insert(QStringLiteral("options"), QJsonObject());
+
+    post(QStringLiteral("/tests/suite"), body, [this](const QJsonObject &payload) {
+        setSuiteBusy(false);
+        const int queued = payload.value(QStringLiteral("queued_count")).toInt();
+        const int skipped = payload.value(QStringLiteral("skipped_count")).toInt();
+        emit suiteQueued(queued, skipped,
+                         payload.value(QStringLiteral("message")).toString());
+        refreshVerdict();
     });
 }
 

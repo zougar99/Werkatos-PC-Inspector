@@ -35,6 +35,7 @@ class OrchestratorTestCase(unittest.TestCase):
         self.orchestrator.start_worker()
 
     def tearDown(self):
+        self.orchestrator.shutdown()
         self.db.close()
 
 
@@ -251,3 +252,100 @@ class NewModuleTests(OrchestratorTestCase):
         metrics = ((self.db.latest_results_by_module().get("power") or {}).get("evidence") or {}).get("metrics", {})
         self.assertAlmostEqual(metrics.get("package_watts"), 11.77, places=2)
         self.assertAlmostEqual(metrics.get("idle_spread_watts"), 0.5, places=2)
+
+
+class SuiteTests(OrchestratorTestCase):
+    """A full diagnostic must be one request, not fourteen clicks.
+
+    The dashboard bug this covers: the "run everything" button decided what was
+    runnable from a client-side module list that only existed on one page, so it
+    queued nothing and the verdict stayed "Not Fully Tested" forever.
+    """
+
+    def test_suite_queues_every_supported_module(self):
+        catalogue = {m["module"]: m for m in self.orchestrator.modules_catalogue()}
+        supported = [name for name, entry in catalogue.items() if entry["supported"]]
+
+        suite = self.orchestrator.start_suite(profile="quick")
+
+        self.assertEqual(suite["queued_count"], len(supported))
+        self.assertEqual([entry["module"] for entry in suite["queued"]], supported)
+        for entry in suite["queued"]:
+            self.assertTrue(entry["session_id"])
+
+    def test_suite_skips_unsupported_modules_with_a_reason(self):
+        suite = self.orchestrator.start_suite(profile="quick")
+        for entry in suite["skipped"]:
+            self.assertTrue(entry["reason"])
+            self.assertNotIn(entry["module"], [q["module"] for q in suite["queued"]])
+
+    def test_suite_only_missing_honours_existing_evidence(self):
+        catalogue = {m["module"]: m for m in self.orchestrator.modules_catalogue()}
+        supported = [name for name, entry in catalogue.items() if entry["supported"]]
+        self.assertTrue(supported, "fixture machine exposes no testable module")
+
+        suite = self.orchestrator.start_suite(profile="quick", only_missing=True, tested=supported[:1])
+
+        queued = [entry["module"] for entry in suite["queued"]]
+        self.assertNotIn(supported[0], queued)
+        self.assertIn(supported[0], [entry["module"] for entry in suite["skipped"]])
+
+    def test_suite_rejects_deep_without_consent(self):
+        with self.assertRaises(SafetyError) as context:
+            self.orchestrator.start_suite(profile="deep")
+        self.assertIn("allow_stress", str(context.exception))
+
+    def test_suite_rejects_unknown_profile(self):
+        with self.assertRaises(SafetyError):
+            self.orchestrator.start_suite(profile="insane")
+
+    def test_suite_reports_when_nothing_is_testable(self):
+        class EmptyDetector:
+            power_engine = None
+
+            def inventory(self):
+                return {}
+
+        orchestrator = TestOrchestrator(self.db, EmptyDetector(), self.sensors)
+        suite = orchestrator.start_suite(profile="quick")
+
+        self.assertEqual(suite["queued_count"], 0)
+        self.assertEqual(suite["skipped_count"], len(TestOrchestrator.available_modules()))
+        self.assertIn("Nothing to queue", suite["message"])
+
+    def test_suite_runs_to_completion_and_settles_the_verdict(self):
+        from werkatos_reference.health import HealthEngine
+
+        suite = self.orchestrator.start_suite(profile="quick")
+        for entry in suite["queued"]:
+            wait_for(self.orchestrator, entry["session_id"])
+
+        verdict = HealthEngine(self.detector.inventory(), self.db.latest_results_by_module()).verdict()
+        self.assertEqual(verdict["counts"]["not_tested"], 0)
+        self.assertNotEqual(verdict["state"], "not_fully_tested")
+        self.assertEqual(verdict["coverage_percent"], 100.0)
+
+    def test_suite_explains_composite_modules(self):
+        suite = self.orchestrator.start_suite(profile="quick")
+        system = next(
+            (entry for entry in suite["skipped"] if entry["module"] == "system"), None
+        )
+        if system is not None:
+            self.assertIn("Composite", system["reason"])
+        self.assertNotIn("system", [entry["module"] for entry in suite["queued"]])
+
+    def test_suite_message_when_everything_is_already_covered(self):
+        catalogue = {m["module"]: m for m in self.orchestrator.modules_catalogue()}
+        supported = [name for name, entry in catalogue.items() if entry["supported"]]
+
+        suite = self.orchestrator.start_suite(profile="quick", only_missing=True, tested=supported)
+
+        self.assertEqual(suite["queued_count"], 0)
+        self.assertIn("already has test evidence", suite["message"])
+
+    def test_suite_refusal_leaves_nothing_queued(self):
+        before = len(self.db.latest_results_by_module())
+        with self.assertRaises(SafetyError):
+            self.orchestrator.start_suite(profile="deep")
+        self.assertEqual(len(self.db.list_sessions(limit=50)), 0)
+        self.assertEqual(len(self.db.latest_results_by_module()), before)

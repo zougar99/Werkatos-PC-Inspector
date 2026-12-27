@@ -3,16 +3,24 @@ import Werkatos
 
 // The product's headline answer: is this machine healthy? Driven entirely by the
 // backend verdict, which only reports OK when a real test passed.
+//
+// The banner also carries the call to action. A verdict of "Not Fully Tested" is
+// not a dead end: the backend says which components still lack evidence and this
+// button queues all of them in one request.
 Rectangle {
     id: root
     property QtObject theme
     property var verdict: ({})
+    property bool busy: false
 
     property string state: verdict.state !== undefined ? verdict.state : "not_fully_tested"
     property string headline: verdict.headline !== undefined ? verdict.headline : qsTr("Waiting for the backend")
     property string detail: verdict.detail !== undefined ? verdict.detail : ""
+    property string nextAction: verdict.next_action !== undefined ? verdict.next_action : ""
     property real coverage: verdict.coverage_percent !== undefined ? verdict.coverage_percent : 0
     property var counts: verdict.counts !== undefined ? verdict.counts : ({})
+
+    signal runAll()
 
     property color stateColor: state === "no_problems_detected" ? theme.ok
                                : state === "problem_found" ? theme.danger
@@ -23,7 +31,7 @@ Rectangle {
     color: theme.surfaceRaised
     border.width: 1
     border.color: theme.borderStrong
-    implicitHeight: 132
+    implicitHeight: Math.max(192, textColumn.implicitHeight + 40)
 
     Row {
         anchors.fill: parent
@@ -31,8 +39,9 @@ Rectangle {
         spacing: 24
 
         Column {
-            width: parent.width - gauge.width - 24
-            spacing: 8
+            id: textColumn
+            width: parent.width - actions.width - 24
+            spacing: 7
 
             Text {
                 text: qsTr("SYSTEM HEALTH VERDICT")
@@ -69,6 +78,16 @@ Rectangle {
                 wrapMode: Text.WordWrap
             }
 
+            // What to do next, in the backend's own words.
+            Text {
+                width: parent.width
+                visible: root.nextAction !== ""
+                text: root.nextAction
+                color: root.theme.textFaint
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+            }
+
             Row {
                 spacing: 7
 
@@ -101,63 +120,97 @@ Rectangle {
             }
         }
 
-        // Coverage gauge: verified testable components over testable components.
-        Item {
-            id: gauge
-            width: 108
-            height: 108
+        Column {
+            id: actions
+            width: 132
             anchors.verticalCenter: parent.verticalCenter
+            spacing: 12
 
-            Canvas {
-                id: gaugeCanvas
-                anchors.fill: parent
-                Connections {
-                    target: root
-                    function onCoverageChanged() { gaugeCanvas.requestPaint() }
-                }
-                onPaint: {
-                    var context = getContext("2d")
-                    context.reset()
-                    var centerX = width / 2
-                    var centerY = height / 2
-                    var radius = Math.min(centerX, centerY) - 6
-                    var start = -Math.PI / 2
+            // Coverage gauge: verified testable components over testable components.
+            Item {
+                id: gauge
+                width: 108
+                height: 108
+                anchors.horizontalCenter: parent.horizontalCenter
 
-                    context.lineWidth = 8
-                    context.strokeStyle = "#1b2a42"
-                    context.beginPath()
-                    context.arc(centerX, centerY, radius, start, start + Math.PI * 2)
-                    context.stroke()
+                Canvas {
+                    id: gaugeCanvas
+                    anchors.fill: parent
+                    Connections {
+                        target: root
+                        function onCoverageChanged() { gaugeCanvas.requestPaint() }
+                    }
+                    onPaint: {
+                        var context = getContext("2d")
+                        context.reset()
+                        var centerX = width / 2
+                        var centerY = height / 2
+                        var radius = Math.min(centerX, centerY) - 6
+                        var start = -Math.PI / 2
 
-                    if (root.coverage > 0) {
-                        context.strokeStyle = "#38bdf8"
-                        context.lineCap = "round"
+                        context.lineWidth = 8
+                        context.strokeStyle = "#1b2a42"
                         context.beginPath()
-                        context.arc(centerX, centerY, radius, start,
-                                    start + Math.PI * 2 * (root.coverage / 100))
+                        context.arc(centerX, centerY, radius, start, start + Math.PI * 2)
                         context.stroke()
+
+                        if (root.coverage > 0) {
+                            context.strokeStyle = "#38bdf8"
+                            context.lineCap = "round"
+                            context.beginPath()
+                            context.arc(centerX, centerY, radius, start,
+                                        start + Math.PI * 2 * (root.coverage / 100))
+                            context.stroke()
+                        }
+                    }
+                }
+
+                Column {
+                    anchors.centerIn: parent
+                    spacing: 0
+
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: Math.round(root.coverage) + "%"
+                        color: root.theme.text
+                        font.pixelSize: 20
+                        font.weight: Font.Bold
+                    }
+
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: qsTr("VERIFIED")
+                        color: root.theme.textFaint
+                        font.pixelSize: 8
+                        font.letterSpacing: 1.2
                     }
                 }
             }
 
-            Column {
-                anchors.centerIn: parent
-                spacing: 0
+            Rectangle {
+                width: parent.width
+                height: 30
+                radius: 8
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: runMouse.containsPress ? "#2563eb" : root.theme.accent
+                opacity: root.busy ? 0.5 : 1
 
                 Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: Math.round(root.coverage) + "%"
-                    color: root.theme.text
-                    font.pixelSize: 20
-                    font.weight: Font.Bold
+                    anchors.centerIn: parent
+                    text: root.busy
+                          ? qsTr("Queueing…")
+                          : (root.coverage >= 100 ? qsTr("Re-run diagnostic") : qsTr("Run full diagnostic"))
+                    color: "#ffffff"
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
                 }
 
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: qsTr("VERIFIED")
-                    color: root.theme.textFaint
-                    font.pixelSize: 8
-                    font.letterSpacing: 1.2
+                MouseArea {
+                    id: runMouse
+                    anchors.fill: parent
+                    enabled: !root.busy
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.runAll()
                 }
             }
         }

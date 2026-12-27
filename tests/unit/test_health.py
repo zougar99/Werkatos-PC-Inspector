@@ -101,6 +101,28 @@ class VerdictStateTests(unittest.TestCase):
         untested = next(c for c in verdict["components"] if c["component"] == "pcie")
         self.assertEqual(untested["status"], "not_tested")
 
+    def test_next_action_names_the_missing_components(self):
+        verdict = HealthEngine(inventory(), result("memory", "PASS")).verdict()
+        self.assertEqual(verdict["state"], "not_fully_tested")
+        self.assertIn("Run the full diagnostic", verdict["next_action"])
+        self.assertIn("CPU", verdict["next_action"])
+        self.assertIn("cpu", verdict["untested_components"])
+        self.assertNotIn("memory", verdict["untested_components"])
+
+    def test_next_action_when_everything_is_clean(self):
+        results = {}
+        for module in ("cpu", "memory", "storage", "network", "firmware", "pcie", "power"):
+            results.update(result(module, "PASS"))
+        verdict = HealthEngine(inventory(), results).verdict()
+        self.assertEqual(verdict["state"], "no_problems_detected")
+        self.assertIn("Nothing to do", verdict["next_action"])
+        self.assertEqual(verdict["untested_components"], [])
+
+    def test_next_action_points_at_failures_first(self):
+        verdict = HealthEngine(inventory(), result("cpu", "FAIL", 1, 3)).verdict()
+        self.assertEqual(verdict["state"], "problem_found")
+        self.assertIn("failing checks", verdict["next_action"])
+
     def test_unsupported_reports_reason(self):
         verdict = HealthEngine(inventory(), {}).verdict()
         battery = next(c for c in verdict["components"] if c["component"] == "battery")
