@@ -257,6 +257,8 @@ mod tests {
             "cooling": {"supported": false, "reason": "no hwmon"},
             "input": {"supported": false, "reason": "none"},
             "audio": {"supported": false, "reason": "none"},
+            "pcie": {"supported": true, "devices": [], "width_downgraded": []},
+            "power": {"supported": true, "rapl": {"supported": true}},
         })
     }
 
@@ -288,7 +290,7 @@ mod tests {
     #[test]
     fn everything_passing_is_clean() {
         let mut results = HashMap::new();
-        for module in ["cpu", "memory", "storage", "firmware", "network"] {
+        for module in ["cpu", "memory", "storage", "firmware", "network", "pcie", "power"] {
             let (key, value) = pass(module);
             results.insert(key, value);
         }
@@ -315,7 +317,7 @@ mod tests {
     #[test]
     fn unsupported_components_are_excluded_from_coverage() {
         let mut results = HashMap::new();
-        for module in ["cpu", "memory", "storage", "firmware", "network"] {
+        for module in ["cpu", "memory", "storage", "firmware", "network", "pcie", "power"] {
             let (key, value) = pass(module);
             results.insert(key, value);
         }
