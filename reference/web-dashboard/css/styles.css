@@ -737,6 +737,13 @@ a { color: var(--accent-bright); text-decoration: none; }
 .rail-card[data-severity="warning"] { border-left: 3px solid #f59e0b; }
 .rail-card[data-severity="info"] { border-left: 3px solid rgba(120, 152, 205, 0.45); }
 
+.btn[disabled],
+.btn.is-busy {
+  opacity: 0.6;
+  cursor: default;
+  pointer-events: none;
+}
+
 .verdict-next {
   display: flex;
   align-items: center;

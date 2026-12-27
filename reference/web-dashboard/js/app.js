@@ -1140,6 +1140,17 @@
     }
   }
 
+  /* Reflect the queue on the banner button itself: the only honest progress
+     signal is what the backend says is running right now. */
+  function markSuiteBusy(running) {
+    const button = $("#btn-run-missing") || $("#btn-run-all");
+    if (!button) return;
+    button.disabled = true;
+    button.classList.add("is-busy");
+    button.innerHTML = icon("activity") +
+      (running ? "Running: " + esc(running.module) : "Queueing…");
+  }
+
   function pollSuite(suite) {
     const started = Date.now();
     const timer = setInterval(async () => {
@@ -1150,9 +1161,8 @@
           (test.status === "finished" || test.status === "cancelled" || test.status === "failed"));
         const running = tests.find((test) => ids.has(test.id) && test.status === "running");
 
-        if (state.route === "overview" || state.route === "diagnostics") {
-          state.activeTest = running || null;
-        }
+        state.activeTest = running || null;
+        markSuiteBusy(running);
 
         if (done.length >= ids.size) {
           clearInterval(timer);
