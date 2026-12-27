@@ -9,9 +9,16 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Network Svg)
 qt_standard_project_setup()
 
-# Icons live next to the QML so both the web dashboard and the native shell can
-# use the same artwork.
-qt_add_resources(werkatos_assets "assets"
+qt_add_executable(werkatos-frontend
+    src/main.cpp
+    src/services/ApiClient.cpp
+    src/services/ApiClient.hpp
+)
+
+# Icons live next to the QML so the web dashboard and the native shell use the
+# same artwork. Attached to the executable target because qt_add_resources
+# requires an existing target.
+qt_add_resources(werkatos-frontend "werkatos_assets"
     PREFIX "/assets"
     FILES
         assets/icons/cpu.svg
@@ -23,12 +30,6 @@ qt_add_resources(werkatos_assets "assets"
         assets/icons/gauge.svg
         assets/icons/activity.svg
         assets/icons/database.svg
-)
-
-qt_add_executable(werkatos-frontend
-    src/main.cpp
-    src/services/ApiClient.cpp
-    src/services/ApiClient.hpp
 )
 
 qt_add_qml_module(werkatos-frontend

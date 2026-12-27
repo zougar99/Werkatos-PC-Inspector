@@ -79,11 +79,29 @@ jobs:
 
       - name: Build
         working-directory: backend
-        run: cargo build --release --locked || cargo build --release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          cargo build --release 2>&1 | tee /tmp/rust-build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            bash ../scripts/ci-report-failure.sh "Rust backend (cargo build)" /tmp/rust-build.log || true
+            exit "$status"
+          fi
 
       - name: Unit tests
         working-directory: backend
-        run: cargo test --release || true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          cargo test --release 2>&1 | tee /tmp/rust-test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            bash ../scripts/ci-report-failure.sh "Rust backend (cargo test)" /tmp/rust-test.log || true
+            exit "$status"
+          fi
 
   qt-frontend:
     name: Qt 6 frontend
@@ -100,7 +118,25 @@ jobs:
             qt6-svg-dev qt6-websockets-dev libgl1-mesa-dev
 
       - name: Configure
-        run: cmake -S frontend -B frontend/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          cmake -S frontend -B frontend/build -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee /tmp/qt-configure.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            bash scripts/ci-report-failure.sh "Qt frontend (cmake configure)" /tmp/qt-configure.log || true
+            exit "$status"
+          fi
 
       - name: Build
-        run: cmake --build frontend/build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          cmake --build frontend/build 2>&1 | tee /tmp/qt-build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            bash scripts/ci-report-failure.sh "Qt frontend (build)" /tmp/qt-build.log || true
+            exit "$status"
+          fi

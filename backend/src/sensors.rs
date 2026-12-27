@@ -84,7 +84,7 @@ impl SensorEngine {
 
         let overall = percent("cpu");
         let mut per_core = Vec::new();
-        for index in 0.. {
+        for index in 0u32.. {
             match percent(&format!("cpu{}", index)) {
                 Some(value) => per_core.push(value),
                 None => break,
