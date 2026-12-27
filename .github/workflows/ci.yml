@@ -10,6 +10,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The failure reporter comments on the pull request; without these scopes the
+# token is read-only and the report silently disappears.
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
+
 jobs:
   python-reference:
     name: Reference backend + contract suite
@@ -86,6 +93,9 @@ jobs:
           cargo build --release 2>&1 | tee /tmp/rust-build.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
+            grep -m 12 -E "^(error|warning: unused)" /tmp/rust-build.log | while IFS= read -r line; do
+              echo "::error title=cargo build::${line}"
+            done
             bash ../scripts/ci-report-failure.sh "Rust backend (cargo build)" /tmp/rust-build.log || true
             exit "$status"
           fi
@@ -125,6 +135,9 @@ jobs:
           cmake -S frontend -B frontend/build -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee /tmp/qt-configure.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
+            grep -m 12 -E "(Error|error|Could not find|Unknown CMake)" /tmp/qt-configure.log | while IFS= read -r line; do
+              echo "::error title=cmake configure::${line}"
+            done
             bash scripts/ci-report-failure.sh "Qt frontend (cmake configure)" /tmp/qt-configure.log || true
             exit "$status"
           fi
