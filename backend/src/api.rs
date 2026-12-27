@@ -390,8 +390,8 @@ async fn start_suite(State(state): State<Shared>, Json(payload): Json<Value>) ->
 
         let request = json!({
             "module": module,
-            "profile": profile,
-            "options": options,
+            "profile": profile.clone(),
+            "options": options.clone(),
         });
         let policy = SafetyPolicy::from_payload(&request);
         if let Err(message) = policy.validate(&state.hardware) {
@@ -448,10 +448,20 @@ async fn start_suite(State(state): State<Shared>, Json(payload): Json<Value>) ->
     let skipped_count = skipped.len();
 
     if queued_count == 0 {
-        if let Some(message) = refusal {
-            return error(StatusCode::BAD_REQUEST, "SAFETY_POLICY", &message);
+        if let Some(reason) = refusal {
+            return error(StatusCode::BAD_REQUEST, "SAFETY_POLICY", &reason);
         }
     }
+
+    // Built outside json! because a `{ }` block after a key is parsed as a nested
+    // object by the macro, not as an expression.
+    let message = if queued_count > 0 {
+        format!("{} test(s) queued, {} module(s) skipped.", queued_count, skipped_count)
+    } else if only_missing && testable > 0 {
+        "Nothing to queue: every testable module already has test evidence.".to_string()
+    } else {
+        "Nothing to queue: no module on this machine is testable with this profile.".to_string()
+    };
 
     (
         StatusCode::ACCEPTED,
@@ -463,16 +473,7 @@ async fn start_suite(State(state): State<Shared>, Json(payload): Json<Value>) ->
             "skipped_count": skipped_count,
             "only_missing": only_missing,
             "queued_at": utc_now(),
-            "message": {
-                if queued_count > 0 {
-                    format!("{} test(s) queued, {} module(s) skipped.", queued_count, skipped_count)
-                } else if only_missing && testable > 0 {
-                    "Nothing to queue: every testable module already has test evidence.".to_string()
-                } else {
-                    "Nothing to queue: no module on this machine is testable with this profile."
-                        .to_string()
-                }
-            },
+            "message": message,
         })),
     )
         .into_response()

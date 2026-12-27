@@ -34,6 +34,7 @@ Rectangle {
     implicitHeight: Math.max(192, textColumn.implicitHeight + 40)
 
     Row {
+        id: bannerRow
         anchors.fill: parent
         anchors.margins: 20
         spacing: 24
@@ -123,7 +124,7 @@ Rectangle {
         Column {
             id: actions
             width: 132
-            anchors.verticalCenter: parent.verticalCenter
+            y: (bannerRow.height - height) / 2
             spacing: 12
 
             // Coverage gauge: verified testable components over testable components.

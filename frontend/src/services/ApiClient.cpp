@@ -46,7 +46,7 @@ void ApiClient::get(const QString &path, std::function<void(const QJsonObject &)
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     auto *reply = m_network->get(request);
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, handler] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, handler, wasSuite] {
         reply->deleteLater();
         const QByteArray body = reply->readAll();
 
@@ -77,7 +77,7 @@ void ApiClient::post(const QString &path, const QJsonObject &body,
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     auto *reply = m_network->post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, handler] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, handler, wasSuite] {
         reply->deleteLater();
         const QByteArray payload = reply->readAll();
 
@@ -103,6 +103,9 @@ void ApiClient::post(const QString &path, const QJsonObject &body,
 
         if (document.isObject()) {
             handler(document.object());
+        } else if (wasSuite) {
+            setSuiteBusy(false);
+            emit requestFailed(QStringLiteral("The backend returned an unexpected response."));
         }
     });
 }
