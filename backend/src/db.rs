@@ -157,25 +157,26 @@ impl Database {
         if readings.is_empty() {
             return;
         }
-        let mut conn = self.lock();
+        let conn = self.lock();
         let timestamp = utc_now();
-        if let Ok(mut statement) = conn.prepare(
-            "INSERT INTO sensor_readings(recorded_at, kind, chip, label, value, unit) VALUES (?1,?2,?3,?4,?5,?6)",
-        ) {
-            for reading in readings {
-                let value = reading.get("value").and_then(Value::as_f64);
-                if value.is_none() {
-                    continue;
-                }
-                let _ = statement.execute(params![
-                    timestamp,
-                    reading.get("unit").and_then(Value::as_str).unwrap_or("temperature"),
+        for reading in readings {
+            let value = match reading.get("value").and_then(Value::as_f64) {
+                Some(value) => value,
+                None => continue,
+            };
+            let unit = reading.get("unit").and_then(Value::as_str).unwrap_or("temperature");
+            let _ = conn.execute(
+                "INSERT INTO sensor_readings(recorded_at, kind, chip, label, value, unit)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    &timestamp,
+                    unit,
                     reading.get("chip").and_then(Value::as_str),
                     reading.get("label").and_then(Value::as_str),
                     value,
-                    reading.get("unit").and_then(Value::as_str),
-                ]);
-            }
+                    unit,
+                ],
+            );
         }
     }
 

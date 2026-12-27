@@ -24,9 +24,10 @@ clean() {
     | head -n 120)
   if [ -n "${filtered}" ]; then
     printf '%s\n' "${filtered}"
-  else
-    sed 's/\x1b\[[0-9;]*m//g' < "${LOG}" | tail -n 60
   fi
+  echo
+  echo "--- last 200 lines of the log ---"
+  sed 's/\x1b\[[0-9;]*m//g' < "${LOG}" | tail -n 200
 }
 
 if [ -z "${PR}" ] || [ "${PR}" = "null" ]; then

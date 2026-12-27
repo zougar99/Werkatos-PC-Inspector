@@ -9,7 +9,7 @@ use std::fs;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct CpuSample {
     total: u64,
     idle: u64,
