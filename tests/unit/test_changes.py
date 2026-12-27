@@ -15,6 +15,19 @@ class CompareTests(unittest.TestCase):
         after = {"system": {"hostname": "shop", "uptime_seconds": 9000, "load": {"load_1": 3.2}}, "memory": {"usage_percent": 88}}
         self.assertEqual(compare(before, after), [])
 
+    def test_live_accounting_is_not_a_change(self):
+        before = {
+            "memory": {"buffers_bytes": 60932096, "cached_bytes": 205684736, "used_human": "271.2 MiB"},
+            "storage": {"filesystems": [{"device": "/dev/root", "used_percent": 4.0, "free_human": "19.3 GiB"}]},
+            "battery": {"capacity_percent": 84, "status": "Charging", "eta_seconds": 3600},
+        }
+        after = {
+            "memory": {"buffers_bytes": 92442624, "cached_bytes": 231653376, "used_human": "271.6 MiB"},
+            "storage": {"filesystems": [{"device": "/dev/root", "used_percent": 4.1, "free_human": "19.2 GiB"}]},
+            "battery": {"capacity_percent": 96, "status": "Discharging", "eta_seconds": 1200},
+        }
+        self.assertEqual(compare(before, after), [])
+
     def test_serial_change_is_high_severity(self):
         before = {"storage": {"devices": [{"name": "nvme0n1", "serial": "AAA"}]}}
         after = {"storage": {"devices": [{"name": "nvme0n1", "serial": "BBB"}]}}

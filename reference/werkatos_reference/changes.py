@@ -60,6 +60,21 @@ VOLATILE_KEYS = {
     "latency_ms",
     "count",
     "power_state",
+    # Live memory and disk accounting: real values, but they move by themselves
+    # and are not a change in the machine.
+    "buffers_bytes",
+    "cached_bytes",
+    "used_human",
+    "free_human",
+    "total_human",
+    "size_human",
+    "used_percent",
+    "swap_used_bytes",
+    "capacity_percent",
+    "power_now_uw",
+    "eta_seconds",
+    "status",
+    "cycle_count",
 }
 
 # Keys whose change means "the machine is not the machine it was".

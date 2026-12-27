@@ -8,7 +8,7 @@
 use serde_json::{json, Map, Value};
 
 /// Values that move on every read and must never count as a change.
-const VOLATILE_KEYS: [&str; 21] = [
+const VOLATILE_KEYS: [&str; 34] = [
     "uptime_seconds",
     "load",
     "usage_percent",
@@ -30,6 +30,19 @@ const VOLATILE_KEYS: [&str; 21] = [
     "package_watts",
     "samples",
     "measured_zones",
+    "buffers_bytes",
+    "cached_bytes",
+    "used_human",
+    "free_human",
+    "total_human",
+    "size_human",
+    "used_percent",
+    "swap_used_bytes",
+    "capacity_percent",
+    "power_now_uw",
+    "eta_seconds",
+    "status",
+    "cycle_count",
 ];
 
 /// Keys whose change means "this is not the same machine".

@@ -95,7 +95,19 @@ Working today:
   write/read/verify (MB/s), socket loopback, routing check, thermal headroom,
   battery wear analysis, bounded stress with a thermal abort at 95 °C.
 - **Health verdict engine** with component-level evidence chips and coverage.
-- **Reports**: JSON with SHA-256 fingerprints, plus a dependency-free PDF writer.
+- **Power telemetry**: RAPL package watts computed from two energy-counter
+  samples, battery draw, CPU governor and ACPI platform profile. The first read
+  reports `null`, never `0 W`, because a rate has no value at one instant.
+- **PCIe link health**: negotiated width and generation per device, plus AER
+  error counters. A width downgrade is flagged; a speed downshift is reported as
+  information because dynamic link speed is a legitimate idle state.
+- **Change detection**: structural diff between stored snapshots — volatile keys
+  excluded, list entries matched by identity, both sides shown.
+- **Advisor**: deterministic rules over measured values, each with an evidence
+  reference and a confidence label. Offline, reproducible, and never executed
+  automatically (see ADR-0005).
+- **Reports**: JSON with SHA-256 fingerprints, a dependency-free PDF writer, and
+  a self-contained HTML export that needs no network to open.
 - **SQLite** persistence: inventory snapshots, sensor history, sessions, results,
   metrics, errors, reports, alerts, audit log.
 
